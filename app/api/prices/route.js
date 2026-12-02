@@ -2,12 +2,25 @@ import { NextResponse } from 'next/server';
 
 const PRICE_URL = 'https://www.aipricing.guru/api/price-history.json';
 
-// Approximate blended list prices for the period before AI Pricing Guru data begins.
-// These are volume-weighted averages of the dominant models that were active.
-const HISTORICAL = {
-  anthropic: { input: 4.5, output: 22.5 },   // mostly 3.5 Sonnet + some Opus/Haiku
-  openai:    { input: 2.2, output: 9.0 },    // mostly GPT-4o + 4o-mini + some o-series
+// Prefer these models when computing the blend (volume-weighted proxy).
+// Falls back to median of all models if none of these are present.
+const PREFERRED = {
+  anthropic: ['claude-sonnet', 'claude-haiku', 'claude-opus', 'claude-3.5', 'claude-3'],
+  openai: ['gpt-4o', 'gpt-4.1', 'gpt-5', 'gpt-6', 'o3', 'o4'],
 };
+
+// Volume-weighted approximations for the period before AI Pricing Guru data begins (pre ~2026-04-16).
+const HISTORICAL = {
+  anthropic: { input: 2.8, output: 12.0 },   // mix of Sonnet 3.5/4 + Haiku + some Opus
+  openai:    { input: 1.8, output: 7.5 },    // mix of 4o/4o-mini + early o-series
+};
+
+function median(arr) {
+  if (!arr.length) return null;
+  const s = [...arr].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
 
 export async function GET(req) {
   const url = new URL(req.url);
@@ -27,28 +40,30 @@ export async function GET(req) {
       const models = (snap.models || []).filter(m => m.provider === provider);
       if (!models.length) continue;
 
-      const inputs = models.map(m => m.inputPerM).filter(n => n != null);
-      const outputs = models.map(m => m.outputPerM).filter(n => n != null);
+      // Prefer workhorse models for the blend
+      const preferredIds = PREFERRED[provider] || [];
+      const preferred = models.filter(m => preferredIds.some(p => (m.id || '').includes(p) || (m.name || '').toLowerCase().includes(p)));
+      const useModels = preferred.length >= 2 ? preferred : models;
+
+      const inputs = useModels.map(m => m.inputPerM).filter(n => n != null && n > 0);
+      const outputs = useModels.map(m => m.outputPerM).filter(n => n != null && n > 0);
       if (!inputs.length) continue;
 
-      const median = arr => {
-        const s = [...arr].sort((a, b) => a - b);
-        const mid = Math.floor(s.length / 2);
-        return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
-      };
+      const medIn = median(inputs);
+      const medOut = median(outputs);
 
       byDate[date] = {
         date,
-        median_input: median(inputs),
-        median_output: median(outputs),
-        avg_input: median(inputs),
-        avg_output: median(outputs),
-        n_models: models.length,
-        source: 'aipricing.guru',
+        median_input: medIn,
+        median_output: medOut,
+        avg_input: medIn,
+        avg_output: medOut,
+        n_models: useModels.length,
+        source: preferred.length >= 2 ? 'aipricing.guru (workhorse blend)' : 'aipricing.guru (all models)',
       };
     }
 
-    // Fill gap from 2025-01-01 up to the first Guru snapshot with a static approximation
+    // Fill gap from 2025-01-01 up to the first Guru snapshot
     const hist = HISTORICAL[provider];
     if (hist) {
       const firstGuru = Object.keys(byDate).sort()[0] || '2026-04-16';
@@ -78,9 +93,9 @@ export async function GET(req) {
       daily: series,
       meta: {
         provider,
-        source: 'AI Pricing Guru + historical approximation pre-2026-04-16',
+        source: 'AI Pricing Guru (workhorse-preferring blend) + historical approximation pre-2026-04-16',
         snapshotCount: snaps.length,
-        historicalFilled: hist ? true : false,
+        historicalFilled: !!hist,
         fetchedAt: new Date().toISOString(),
       },
     });
