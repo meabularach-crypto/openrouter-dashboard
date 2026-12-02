@@ -1,27 +1,61 @@
 import { NextResponse } from 'next/server';
+import fs from 'fs';
+import path from 'path';
 
-// Placeholder route for Ramp AI Index data.
-// The Grok Bot is collecting the four public JSON endpoints daily into its own store.
-// Wire the stored data here once the bot exposes a stable location or we commit snapshots.
-//
-// Expected datasets (from prior bot report):
-// - token volumes (weekly)
-// - token prices / spend share
-// - spend per employee (monthly)
-// - AI adoption rate (monthly)
+const DATA_DIR = path.join(process.cwd(), 'data', 'ramp');
+
+function loadJson(filename) {
+  try {
+    const full = path.join(DATA_DIR, filename);
+    if (!fs.existsSync(full)) return null;
+    return JSON.parse(fs.readFileSync(full, 'utf8'));
+  } catch (e) {
+    console.error('Failed to load', filename, e);
+    return null;
+  }
+}
 
 export async function GET(req) {
   const url = new URL(req.url);
-  const dataset = url.searchParams.get('dataset') || 'token-spend-share';
+  const dataset = url.searchParams.get('dataset') || 'token-volume-share';
 
-  // TODO: replace with real fetch from bot-stored files or committed JSON once available.
+  let data = null;
+  let note = '';
+
+  if (dataset === 'token-volume-share') {
+    data = loadJson('token_volume_share.json');
+    note = 'Weekly token volume share by maker (percent). From Ramp AI Index.';
+  } else if (dataset === 'token-spend-share') {
+    data = loadJson('token_spend_share.json');
+    note = 'Weekly token spend share by maker (percent). From Ramp AI Index.';
+  } else if (dataset === 'adoption') {
+    data = loadJson('adoption.json');
+    note = 'Monthly AI adoption rate overall and by vendor (percent). From Ramp AI Index.';
+  } else if (dataset === 'spend-per-employee') {
+    data = loadJson('spend_per_employee.json');
+    note = 'Monthly AI spend per employee (USD). Overall series. From Ramp AI Index.';
+  } else {
+    return NextResponse.json({ error: 'Unknown dataset', dataset }, { status: 400 });
+  }
+
+  if (!data) {
+    return NextResponse.json({
+      dataset,
+      status: 'missing',
+      note: 'Data file not found. Check that data/ramp/*.json are committed.',
+      series: [],
+    }, { status: 500 });
+  }
+
   return NextResponse.json({
     dataset,
-    status: 'scaffolding',
-    note: 'Ramp data collection is running via Grok Bot. This route will serve the stored snapshots once wired. Latest known: Anthropic ~59% of token spend / volume (week ending Nov 15 2026). Adoption ~57% (Oct 2026).',
-    series: [],
+    status: 'ok',
+    note,
+    series: data,
     meta: {
+      count: Array.isArray(data) ? data.length : 0,
       fetchedAt: new Date().toISOString(),
+      source: 'ramp-ai-index snapshot 2026-12-01',
     },
   });
 }
