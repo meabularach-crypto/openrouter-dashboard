@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import {
   ComposedChart, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-  ScatterChart, Scatter, ZAxis, BarChart,
+  ScatterChart, Scatter, ZAxis, BarChart, AreaChart, Area,
 } from 'recharts';
 
 const ARR_POINTS = {
@@ -53,6 +53,127 @@ const PROVIDER_COLORS = {
   mistralai: '#c0392b',
   other: '#95a5a6',
 };
+
+const RAMP_TAB_DATASETS = {
+  'ramp-adoption': 'adoption',
+  'ramp-spend-per-employee': 'spend-per-employee',
+  'ramp-token-spend': 'token-spend-share',
+  'ramp-token-volume': 'token-volume-share',
+};
+
+const RAMP_MAKER_COLORS = {
+  anthropic: PROVIDER_COLORS.anthropic,
+  openai: PROVIDER_COLORS.openai,
+  google: PROVIDER_COLORS.google,
+  meta: PROVIDER_COLORS.meta,
+  minimax: PROVIDER_COLORS.minimax,
+  moonshot: PROVIDER_COLORS.moonshotai,
+  nvidia: PROVIDER_COLORS.nvidia,
+  xai: '#111111',
+  deepseek: PROVIDER_COLORS.deepseek,
+  alibaba: PROVIDER_COLORS.qwen,
+  zhipu: PROVIDER_COLORS['z-ai'],
+  cursor: '#e67e22',
+  'thinking-machines-lab': '#8e44ad',
+  typesafe: '#27ae60',
+  other: PROVIDER_COLORS.other,
+};
+
+const RAMP_MAKER_LABELS = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  google: 'Google',
+  meta: 'Meta',
+  minimax: 'MiniMax',
+  moonshot: 'Moonshot',
+  nvidia: 'NVIDIA',
+  xai: 'xAI',
+  deepseek: 'DeepSeek',
+  alibaba: 'Alibaba',
+  zhipu: 'Zhipu',
+  cursor: 'Cursor',
+  'thinking-machines-lab': 'Thinking Machines Lab',
+  typesafe: 'Typesafe',
+  other: 'Other',
+};
+
+const ADOPTION_COLORS = {
+  all: '#2563eb',
+  Anthropic: PROVIDER_COLORS.anthropic,
+  OpenAI: PROVIDER_COLORS.openai,
+  xAI: '#111111',
+  DeepSeek: PROVIDER_COLORS.deepseek,
+  'Mistral AI': PROVIDER_COLORS.mistralai,
+};
+
+const ADOPTION_LABELS = {
+  all: 'Overall',
+  Anthropic: 'Anthropic',
+  OpenAI: 'OpenAI',
+  xAI: 'xAI',
+  DeepSeek: 'DeepSeek',
+  'Mistral AI': 'Mistral AI',
+};
+
+const SPEND_SERIES = [
+  { key: 'median', label: 'Median', color: '#2563eb' },
+  { key: 'p90', label: '90th percentile', color: '#f39c12' },
+  { key: 'top10', label: 'Top 10% median', color: '#9b59b6' },
+  { key: 'p99', label: '99th percentile', color: '#e67e22' },
+  { key: 'top1', label: 'Top 1% median', color: '#e74c3c' },
+];
+
+function isRampTab(tab) {
+  return Boolean(RAMP_TAB_DATASETS[tab]);
+}
+
+function pivotRampRows(rows, keyField, valueField) {
+  const byDate = new Map();
+  const keys = [];
+  const seen = new Set();
+  for (const row of rows || []) {
+    if (!byDate.has(row.date)) byDate.set(row.date, { date: row.date });
+    const key = row[keyField];
+    byDate.get(row.date)[key] = row[valueField];
+    if (key != null && !seen.has(key)) {
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  return { rows: Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date)), keys };
+}
+
+function groupTinyMakers(wideRows, makers, threshold = 1) {
+  if (!wideRows.length) return { rows: wideRows, keys: makers };
+  const keep = [];
+  const rest = [];
+  for (const m of makers) {
+    const max = Math.max(...wideRows.map(r => Number(r[m]) || 0));
+    if (max >= threshold) keep.push(m);
+    else rest.push(m);
+  }
+  const last = wideRows[wideRows.length - 1];
+  keep.sort((a, b) => (Number(last[b]) || 0) - (Number(last[a]) || 0));
+  const rows = wideRows.map(r => {
+    const out = { date: r.date };
+    keep.forEach(k => { out[k] = Number(r[k]) || 0; });
+    if (rest.length) out.other = rest.reduce((sum, k) => sum + (Number(r[k]) || 0), 0);
+    return out;
+  });
+  return { rows, keys: rest.length ? [...keep, 'other'] : keep };
+}
+
+function latestSeriesDate(rows) {
+  if (!rows || !rows.length) return null;
+  return rows.reduce((max, r) => (r.date > max ? r.date : max), rows[0].date);
+}
+
+function formatUsd(v) {
+  if (v == null || Number.isNaN(Number(v))) return '—';
+  const n = Number(v);
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: n >= 100 ? 0 : 2 });
+}
+
 
 const CATEGORY_COLORS = {
   programming: '#3498db',
@@ -128,25 +249,15 @@ function linearTrend(points) {
 }
 
 function toPercent(data, keys) {
+  if (!Array.isArray(data) || !Array.isArray(keys) || !keys.length) return data || [];
   return data.map(row => {
-    const total = keys.reduce((s, k) => s + (Number(row[k]) || 0), 0);
-    if (!total) return row;
+    const total = keys.reduce((sum, k) => sum + (Number(row[k]) || 0), 0);
     const out = { ...row };
-    keys.forEach(k => { out[k] = ((Number(row[k]) || 0) / total) * 100; });
+    keys.forEach(k => {
+      out[k] = total === 0 ? 0 : ((Number(row[k]) || 0) / total) * 100;
+    });
     return out;
   });
-}
-
-const COLORS = ['#2563eb', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16', '#f97316', '#6366f1'];
-
-function pivotRamp(rows, groupKey, valueKey) {
-  const byDate = {};
-  rows.forEach(r => {
-    if (!r.date || r[groupKey] == null) return;
-    if (!byDate[r.date]) byDate[r.date] = { date: r.date };
-    byDate[r.date][r[groupKey]] = r[valueKey];
-  });
-  return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function downloadCSV(filename, rows) {
@@ -188,8 +299,6 @@ export default function Dashboard() {
   const [openWeightKeys, setOpenWeightKeys] = useState([]);
   const [providerDaily, setProviderDaily] = useState([]);
   const [providerKeys, setProviderKeys] = useState([]);
-  const [rampSeries, setRampSeries] = useState([]);
-  const [rampKeys, setRampKeys] = useState([]);
   const [modelByProviderDaily, setModelByProviderDaily] = useState([]);
   const [modelByProviderKeys, setModelByProviderKeys] = useState([]);
   const [modelByProvider, setModelByProvider] = useState('deepseek');
@@ -198,6 +307,11 @@ export default function Dashboard() {
   const [hiddenPoints, setHiddenPoints] = useState(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [rampData, setRampData] = useState([]);
+  const [rampNote, setRampNote] = useState('');
+  const [rampMeta, setRampMeta] = useState(null);
+  const [rampLogScale, setRampLogScale] = useState(false);
+  const [rampShowExtremes, setRampShowExtremes] = useState(false);
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -353,30 +467,30 @@ export default function Dashboard() {
           });
 
           setConsolidatedData(merged);
-        } else if (tab.startsWith('ramp-')) {
-          const datasetMap = {
-            'ramp-adoption': 'adoption',
-            'ramp-spend-per-employee': 'spend-per-employee',
-            'ramp-token-spend': 'token-spend-share',
-            'ramp-token-volume': 'token-volume-share',
-          };
-          const ds = datasetMap[tab];
-          if (!ds) throw new Error('Unknown Ramp dataset');
-          const res = await fetch(`/api/ramp?dataset=${ds}`);
+        } else if (RAMP_TAB_DATASETS[tab]) {
+          const res = await fetch(`/api/ramp?dataset=${RAMP_TAB_DATASETS[tab]}`);
           const json = await res.json();
           if (cancelled) return;
-          if (json.error || json.status === 'missing') throw new Error(json.note || json.error || 'Failed to load Ramp data');
-          setRampSeries(json.series || []);
-          // Derive keys for share charts
-          if (ds.includes('share')) {
-            const makers = [...new Set((json.series || []).map(r => r.maker))].filter(Boolean);
-            setRampKeys(makers);
-          } else if (ds === 'adoption') {
-            const series = [...new Set((json.series || []).map(r => r.series))].filter(Boolean);
-            setRampKeys(series);
-          } else {
-            setRampKeys(['median', 'p90', 'p99', 'top10', 'top1']);
+          if (json.error) throw new Error(json.error);
+          if (json.status && json.status !== 'ok') {
+            throw new Error(json.note || 'Failed to load Ramp data');
           }
+          setRampData(json.series || []);
+          setRampNote(json.note || '');
+          setRampMeta(json.meta || null);
+          setVisible(prev => {
+            const next = { ...prev };
+            if (tab === 'ramp-adoption') {
+              const names = Array.from(new Set((json.series || []).map(r => r.series)));
+              names.forEach(s => { if (next[s] === undefined) next[s] = true; });
+            } else if (tab === 'ramp-spend-per-employee') {
+              ['median', 'p90', 'top10'].forEach(k => { if (next[k] === undefined) next[k] = true; });
+            } else {
+              const makers = Array.from(new Set((json.series || []).map(r => r.maker)));
+              makers.concat(['other']).forEach(m => { if (next[m] === undefined) next[m] = true; });
+            }
+            return next;
+          });
         } else {
           const [volRes, priceRes] = await Promise.all([
             fetch(`/api/data?provider=${provider}&days=${days}`),
@@ -455,6 +569,7 @@ export default function Dashboard() {
     else if (tab === 'open-weight') downloadCSV(`open_weight_share_${days}.csv`, openWeightWeekly);
     else if (tab === 'providers') downloadCSV(`providers_${days}d.csv`, providerDaily);
     else if (tab === 'models-by-provider') downloadCSV(`model_mix_${modelByProvider}_${days}d.csv`, modelByProviderDaily);
+    else if (isRampTab(tab)) downloadCSV(`ramp_${RAMP_TAB_DATASETS[tab]}.csv`, rampData);
     else downloadCSV(`${tab}_${provider}_${days}d.csv`, data);
   };
 
@@ -523,7 +638,7 @@ export default function Dashboard() {
         </button>
       </div>
 
-      {tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
+      {!isRampTab(tab) && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <label>Provider:&nbsp;
             <select value={provider} onChange={e => setProvider(e.target.value)}>
@@ -598,6 +713,19 @@ export default function Dashboard() {
           <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <input type="checkbox" checked={showPercent} onChange={e => setShowPercent(e.target.checked)} />
             Show as % share
+          </label>
+        </div>
+      )}
+
+      {tab === 'ramp-spend-per-employee' && (
+        <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input type="checkbox" checked={rampShowExtremes} onChange={e => setRampShowExtremes(e.target.checked)} />
+            Show p99 and top 1%
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <input type="checkbox" checked={rampLogScale} onChange={e => setRampLogScale(e.target.checked)} />
+            Log scale
           </label>
         </div>
       )}
@@ -701,53 +829,147 @@ export default function Dashboard() {
             ))}
           </BarChart>
         </ResponsiveContainer>
-      ) : tab === 'ramp-adoption' || tab === 'ramp-spend-per-employee' || tab === 'ramp-token-spend' || tab === 'ramp-token-volume' ? (
-        rampSeries.length === 0 ? <div style={{ padding: 20 }}>Loading Ramp data…</div> :
+      ) : isRampTab(tab) ? (
         <div>
           <h3 style={{ margin: '0 0 8px 0' }}>Ramp AI Index — {tab.replace('ramp-', '').replace(/-/g, ' ')}</h3>
-          {tab === 'ramp-adoption' ? (
-            <ResponsiveContainer width="100%" height={520}>
-              <ComposedChart data={pivotRamp(rampSeries, 'series', 'rate')} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
-                <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} />
-                <Tooltip formatter={(value) => value != null ? value.toFixed(1) + '%' : '—'} />
-                <Legend />
-                {rampKeys.map((s, i) => (
-                  <Line key={s} type="monotone" dataKey={s} stroke={COLORS[i % COLORS.length]} name={s} dot={false} strokeWidth={2} />
-                ))}
-              </ComposedChart>
-            </ResponsiveContainer>
-          ) : tab === 'ramp-spend-per-employee' ? (
-            <ResponsiveContainer width="100%" height={520}>
-              <ComposedChart data={rampSeries} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
-                <YAxis />
-                <Tooltip formatter={(value) => value != null ? '$' + Number(value).toFixed(0) : '—'} />
-                <Legend />
-                <Line type="monotone" dataKey="median" stroke="#2563eb" name="Median" strokeWidth={2} />
-                <Line type="monotone" dataKey="p90" stroke="#f59e0b" name="P90" strokeWidth={2} />
-                <Line type="monotone" dataKey="top10" stroke="#10b981" name="Top 10%" strokeWidth={2} />
-                <Line type="monotone" dataKey="top1" stroke="#ef4444" name="Top 1%" strokeWidth={2} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          ) : (
-            <ResponsiveContainer width="100%" height={520}>
-              <BarChart data={pivotRamp(rampSeries, 'maker', 'share')} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
-                <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={[0, 100]} />
-                <Tooltip formatter={(value) => value != null ? value.toFixed(1) + '%' : '—'} />
-                <Legend />
-                {rampKeys.map((m, i) => (
-                  visible[m] !== false && (
-                    <Bar key={m} dataKey={m} stackId="a" fill={COLORS[i % COLORS.length]} name={m} />
-                  )
-                ))}
-              </BarChart>
-            </ResponsiveContainer>
-          )}
+          {rampData.length === 0 ? <div style={{ padding: 20 }}>No Ramp data</div> : (() => {
+          const caption = (
+            <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
+              {rampNote}{rampNote && latestSeriesDate(rampData) ? ' ' : ''}
+              {latestSeriesDate(rampData) ? `Latest date: ${latestSeriesDate(rampData)}.` : ''}
+              {rampMeta?.source ? ` Source: ${rampMeta.source}.` : ''}
+            </p>
+          );
+
+          if (tab === 'ramp-adoption') {
+            const { rows, keys } = pivotRampRows(rampData, 'series', 'rate');
+            const ordered = ['all', ...keys.filter(k => k !== 'all')];
+            return (
+              <div>
+                <ResponsiveContainer width="100%" height={520}>
+                  <ComposedChart data={rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                    <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={['auto', 'auto']} />
+                    <Tooltip formatter={(value, name) => [value != null ? Number(value).toFixed(1) + '%' : '—', ADOPTION_LABELS[name] || name]} />
+                    <Legend
+                      onClick={legendClick}
+                      formatter={legendFormatter}
+                      payload={ordered.map(s => ({
+                        value: ADOPTION_LABELS[s] || s,
+                        dataKey: s,
+                        color: ADOPTION_COLORS[s] || '#888',
+                        type: 'line',
+                      }))}
+                    />
+                    {ordered.map(s => (
+                      visible[s] !== false && (
+                        <Line
+                          key={s}
+                          type="monotone"
+                          dataKey={s}
+                          name={s}
+                          stroke={ADOPTION_COLORS[s] || '#888'}
+                          strokeWidth={s === 'all' ? 2.5 : 1.5}
+                          dot={false}
+                          connectNulls
+                        />
+                      )
+                    ))}
+                  </ComposedChart>
+                </ResponsiveContainer>
+                {caption}
+              </div>
+            );
+          }
+
+          if (tab === 'ramp-spend-per-employee') {
+            const rows = [...rampData].sort((a, b) => a.date.localeCompare(b.date));
+            const series = SPEND_SERIES.filter(s => (s.key !== 'p99' && s.key !== 'top1') || rampShowExtremes);
+            return (
+              <div>
+                <ResponsiveContainer width="100%" height={520}>
+                  <ComposedChart data={rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                    <YAxis
+                      scale={rampLogScale ? 'log' : 'auto'}
+                      domain={rampLogScale ? [1, 'auto'] : ['auto', 'auto']}
+                      allowDataOverflow
+                      tickFormatter={v => formatUsd(v)}
+                    />
+                    <Tooltip formatter={(value, name) => [formatUsd(value), (SPEND_SERIES.find(s => s.label === name || s.key === name) || {}).label || name]} />
+                    <Legend
+                      onClick={legendClick}
+                      formatter={legendFormatter}
+                      payload={series.map(s => ({
+                        value: s.label,
+                        dataKey: s.key,
+                        color: s.color,
+                        type: 'line',
+                      }))}
+                    />
+                    {series.map(s => (
+                      visible[s.key] !== false && (
+                        <Line
+                          key={s.key}
+                          type="monotone"
+                          dataKey={s.key}
+                          name={s.label}
+                          stroke={s.color}
+                          strokeWidth={s.key === 'median' ? 2.5 : 1.5}
+                          dot={false}
+                          connectNulls
+                        />
+                      )
+                    ))}
+                  </ComposedChart>
+                </ResponsiveContainer>
+                {caption}
+              </div>
+            );
+          }
+
+          const pivoted = pivotRampRows(rampData, 'maker', 'share');
+          const { rows, keys } = groupTinyMakers(pivoted.rows, pivoted.keys, 1);
+          return (
+            <div>
+              <ResponsiveContainer width="100%" height={520}>
+                <AreaChart data={rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                  <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={[0, 100]} />
+                  <Tooltip formatter={(value, name) => [value != null ? Number(value).toFixed(1) + '%' : '—', RAMP_MAKER_LABELS[name] || name]} />
+                  <Legend
+                    onClick={legendClick}
+                    formatter={legendFormatter}
+                    payload={keys.map(m => ({
+                      value: RAMP_MAKER_LABELS[m] || m,
+                      dataKey: m,
+                      color: RAMP_MAKER_COLORS[m] || '#888',
+                      type: 'rect',
+                    }))}
+                  />
+                  {keys.map(m => (
+                    visible[m] !== false && (
+                      <Area
+                        key={m}
+                        type="monotone"
+                        dataKey={m}
+                        name={m}
+                        stackId="share"
+                        stroke={RAMP_MAKER_COLORS[m] || '#888'}
+                        fill={RAMP_MAKER_COLORS[m] || '#888'}
+                        fillOpacity={0.8}
+                      />
+                    )
+                  ))}
+                </AreaChart>
+              </ResponsiveContainer>
+              {caption}
+            </div>
+          );
+        })()}
         </div>
       ) : tab === 'providers' ? (
         providerDaily.length === 0 ? <div style={{ padding: 20 }}>No provider data</div> :
@@ -920,7 +1142,9 @@ export default function Dashboard() {
       )}
 
       <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
-        Click any legend item to turn that series on or off. Inactive labels turn light gray; the data is fully removed so the axis rescales. On the Correlation tab, click any dot to remove it. Model Mix shows daily stacked bars of top models. Task Categories shows weekly stacked estimates by use-case (programming, finance, health, etc.) from OpenRouter’s sampled category data. Macro Categories rolls those into OpenRouter’s official Code / Data / Agent / General groups (plus unclassified remainder).
+        {isRampTab(tab)
+          ? 'Click any legend item to turn that series on or off. Inactive labels turn light gray. Token share charts group makers whose peak share stays under 1% into Other. Spend per employee can use a log scale; p99 and the top 1% are hidden by default because they dwarf the median.'
+          : 'Click any legend item to turn that series on or off. Inactive labels turn light gray; the data is fully removed so the axis rescales. On the Correlation tab, click any dot to remove it. Model Mix shows daily stacked bars of top models. Task Categories shows weekly stacked estimates by use-case (programming, finance, health, etc.) from OpenRouter’s sampled category data. Macro Categories rolls those into OpenRouter’s official Code / Data / Agent / General groups (plus unclassified remainder).'}
       </p>
     </div>
   );
