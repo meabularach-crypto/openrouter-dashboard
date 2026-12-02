@@ -168,6 +168,29 @@ function latestSeriesDate(rows) {
   return rows.reduce((max, r) => (r.date > max ? r.date : max), rows[0].date);
 }
 
+// Cutoff is measured from each dataset's latest date, not today, so lagged
+// Ramp series still show a full 90/180/365-day window.
+function lookbackCutoff(latestDate, days) {
+  if (!latestDate || days === 'all' || days == null || days === '') return null;
+  if (days === 'since2025') return '2025-01-01';
+  const n = Number(days);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const d = new Date(`${latestDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+}
+
+function filterRowsByLookback(rows, days) {
+  if (!rows || !rows.length) return rows || [];
+  const cutoff = lookbackCutoff(latestSeriesDate(rows), days);
+  if (!cutoff) return rows;
+  return rows.filter(r => r.date >= cutoff);
+}
+
+function legendItemKey(entry) {
+  return entry?.dataKey ?? entry?.payload?.dataKey ?? null;
+}
+
 function formatUsd(v) {
   if (v == null || Number.isNaN(Number(v))) return '—';
   const n = Number(v);
@@ -324,6 +347,47 @@ export default function Dashboard() {
   const toggleSeries = (key) => setVisible(prev => ({ ...prev, [key]: !prev[key] }));
 
   useEffect(() => {
+    if (!RAMP_TAB_DATASETS[tab]) return undefined;
+    let cancelled = false;
+    async function loadRamp() {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/ramp?dataset=${RAMP_TAB_DATASETS[tab]}`);
+        const json = await res.json();
+        if (cancelled) return;
+        if (json.error) throw new Error(json.error);
+        if (json.status && json.status !== 'ok') {
+          throw new Error(json.note || 'Failed to load Ramp data');
+        }
+        setRampData(json.series || []);
+        setRampNote(json.note || '');
+        setRampMeta(json.meta || null);
+        setVisible(prev => {
+          const next = { ...prev };
+          if (tab === 'ramp-adoption') {
+            const names = Array.from(new Set((json.series || []).map(r => r.series)));
+            names.forEach(s => { if (next[s] === undefined) next[s] = true; });
+          } else if (tab === 'ramp-spend-per-employee') {
+            ['median', 'p90', 'top10'].forEach(k => { if (next[k] === undefined) next[k] = true; });
+          } else {
+            const makers = Array.from(new Set((json.series || []).map(r => r.maker)));
+            makers.concat(['other']).forEach(m => { if (next[m] === undefined) next[m] = true; });
+          }
+          return next;
+        });
+      } catch (e) {
+        if (!cancelled) setError(e.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadRamp();
+    return () => { cancelled = true; };
+  }, [tab]);
+
+  useEffect(() => {
+    if (RAMP_TAB_DATASETS[tab]) return undefined;
     let cancelled = false;
     async function load() {
       setLoading(true);
@@ -467,30 +531,6 @@ export default function Dashboard() {
           });
 
           setConsolidatedData(merged);
-        } else if (RAMP_TAB_DATASETS[tab]) {
-          const res = await fetch(`/api/ramp?dataset=${RAMP_TAB_DATASETS[tab]}`);
-          const json = await res.json();
-          if (cancelled) return;
-          if (json.error) throw new Error(json.error);
-          if (json.status && json.status !== 'ok') {
-            throw new Error(json.note || 'Failed to load Ramp data');
-          }
-          setRampData(json.series || []);
-          setRampNote(json.note || '');
-          setRampMeta(json.meta || null);
-          setVisible(prev => {
-            const next = { ...prev };
-            if (tab === 'ramp-adoption') {
-              const names = Array.from(new Set((json.series || []).map(r => r.series)));
-              names.forEach(s => { if (next[s] === undefined) next[s] = true; });
-            } else if (tab === 'ramp-spend-per-employee') {
-              ['median', 'p90', 'top10'].forEach(k => { if (next[k] === undefined) next[k] = true; });
-            } else {
-              const makers = Array.from(new Set((json.series || []).map(r => r.maker)));
-              makers.concat(['other']).forEach(m => { if (next[m] === undefined) next[m] = true; });
-            }
-            return next;
-          });
         } else {
           const [volRes, priceRes] = await Promise.all([
             fetch(`/api/data?provider=${provider}&days=${days}`),
@@ -569,11 +609,14 @@ export default function Dashboard() {
     else if (tab === 'open-weight') downloadCSV(`open_weight_share_${days}.csv`, openWeightWeekly);
     else if (tab === 'providers') downloadCSV(`providers_${days}d.csv`, providerDaily);
     else if (tab === 'models-by-provider') downloadCSV(`model_mix_${modelByProvider}_${days}d.csv`, modelByProviderDaily);
-    else if (isRampTab(tab)) downloadCSV(`ramp_${RAMP_TAB_DATASETS[tab]}.csv`, rampData);
+    else if (isRampTab(tab)) downloadCSV(`ramp_${RAMP_TAB_DATASETS[tab]}.csv`, filterRowsByLookback(rampData, days));
     else downloadCSV(`${tab}_${provider}_${days}d.csv`, data);
   };
 
-  const legendClick = (e) => { if (e?.dataKey) toggleSeries(e.dataKey); };
+  const legendClick = (e) => {
+    const key = legendItemKey(e);
+    if (key) toggleSeries(key);
+  };
 
   const volumeLegendPayload = [
     { value: 'Daily tokens', dataKey: 'tokens', color: '#8884d8', type: 'line' },
@@ -600,7 +643,7 @@ export default function Dashboard() {
   ];
 
   const legendFormatter = (value, entry) => {
-    const key = entry.dataKey;
+    const key = legendItemKey(entry);
     const isVisible = visible[key] !== false;
     return <span style={{ color: isVisible ? '#333' : '#aaa', opacity: isVisible ? 1 : 0.55 }}>{value}</span>;
   };
@@ -717,16 +760,29 @@ export default function Dashboard() {
         </div>
       )}
 
-      {tab === 'ramp-spend-per-employee' && (
+      {isRampTab(tab) && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input type="checkbox" checked={rampShowExtremes} onChange={e => setRampShowExtremes(e.target.checked)} />
-            Show p99 and top 1%
+          <label>Lookback:&nbsp;
+            <select value={days} onChange={e => setDays(e.target.value)}>
+              <option value={90}>90 days</option>
+              <option value={180}>180 days</option>
+              <option value={365}>365 days</option>
+              <option value="since2025">Since Jan 1 2025</option>
+              <option value="all">All</option>
+            </select>
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <input type="checkbox" checked={rampLogScale} onChange={e => setRampLogScale(e.target.checked)} />
-            Log scale
-          </label>
+          {tab === 'ramp-spend-per-employee' && (
+            <>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input type="checkbox" checked={rampShowExtremes} onChange={e => setRampShowExtremes(e.target.checked)} />
+                Show p99 and top 1%
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <input type="checkbox" checked={rampLogScale} onChange={e => setRampLogScale(e.target.checked)} />
+                Log scale
+              </label>
+            </>
+          )}
         </div>
       )}
 
@@ -842,7 +898,8 @@ export default function Dashboard() {
           );
 
           if (tab === 'ramp-adoption') {
-            const { rows, keys } = pivotRampRows(rampData, 'series', 'rate');
+            const { rows: allRows, keys } = pivotRampRows(rampData, 'series', 'rate');
+            const rows = filterRowsByLookback(allRows, days);
             const ordered = ['all', ...keys.filter(k => k !== 'all')];
             return (
               <div>
@@ -855,10 +912,11 @@ export default function Dashboard() {
                     <Legend
                       onClick={legendClick}
                       formatter={legendFormatter}
+                      wrapperStyle={{ cursor: 'pointer' }}
                       payload={ordered.map(s => ({
                         value: ADOPTION_LABELS[s] || s,
                         dataKey: s,
-                        color: ADOPTION_COLORS[s] || '#888',
+                        color: visible[s] === false ? '#aaa' : (ADOPTION_COLORS[s] || '#888'),
                         type: 'line',
                       }))}
                     />
@@ -884,7 +942,7 @@ export default function Dashboard() {
           }
 
           if (tab === 'ramp-spend-per-employee') {
-            const rows = [...rampData].sort((a, b) => a.date.localeCompare(b.date));
+            const rows = filterRowsByLookback([...rampData].sort((a, b) => a.date.localeCompare(b.date)), days);
             const series = SPEND_SERIES.filter(s => (s.key !== 'p99' && s.key !== 'top1') || rampShowExtremes);
             return (
               <div>
@@ -902,10 +960,11 @@ export default function Dashboard() {
                     <Legend
                       onClick={legendClick}
                       formatter={legendFormatter}
+                      wrapperStyle={{ cursor: 'pointer' }}
                       payload={series.map(s => ({
                         value: s.label,
                         dataKey: s.key,
-                        color: s.color,
+                        color: visible[s.key] === false ? '#aaa' : s.color,
                         type: 'line',
                       }))}
                     />
@@ -931,7 +990,9 @@ export default function Dashboard() {
           }
 
           const pivoted = pivotRampRows(rampData, 'maker', 'share');
-          const { rows, keys } = groupTinyMakers(pivoted.rows, pivoted.keys, 1);
+          const grouped = groupTinyMakers(pivoted.rows, pivoted.keys, 1);
+          const rows = filterRowsByLookback(grouped.rows, days);
+          const keys = grouped.keys;
           return (
             <div>
               <ResponsiveContainer width="100%" height={520}>
@@ -943,10 +1004,11 @@ export default function Dashboard() {
                   <Legend
                     onClick={legendClick}
                     formatter={legendFormatter}
+                    wrapperStyle={{ cursor: 'pointer' }}
                     payload={keys.map(m => ({
                       value: RAMP_MAKER_LABELS[m] || m,
                       dataKey: m,
-                      color: RAMP_MAKER_COLORS[m] || '#888',
+                      color: visible[m] === false ? '#aaa' : (RAMP_MAKER_COLORS[m] || '#888'),
                       type: 'rect',
                     }))}
                   />
@@ -1143,7 +1205,7 @@ export default function Dashboard() {
 
       <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
         {isRampTab(tab)
-          ? 'Click any legend item to turn that series on or off. Inactive labels turn light gray. Token share charts group makers whose peak share stays under 1% into Other. Spend per employee can use a log scale; p99 and the top 1% are hidden by default because they dwarf the median.'
+          ? 'Click any legend item to turn that series on or off. The label stays in the legend and turns gray when hidden. Lookback is measured from the latest date in that Ramp dataset, not today. Token share charts group makers whose peak share stays under 1% into Other. Spend per employee can use a log scale; p99 and the top 1% are hidden by default because they dwarf the median.'
           : 'Click any legend item to turn that series on or off. Inactive labels turn light gray; the data is fully removed so the axis rescales. On the Correlation tab, click any dot to remove it. Model Mix shows daily stacked bars of top models. Task Categories shows weekly stacked estimates by use-case (programming, finance, health, etc.) from OpenRouter’s sampled category data. Macro Categories rolls those into OpenRouter’s official Code / Data / Agent / General groups (plus unclassified remainder).'}
       </p>
     </div>
