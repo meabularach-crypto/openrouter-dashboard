@@ -128,15 +128,25 @@ function linearTrend(points) {
 }
 
 function toPercent(data, keys) {
-  if (!Array.isArray(data) || !Array.isArray(keys) || !keys.length) return data || [];
   return data.map(row => {
-    const total = keys.reduce((sum, k) => sum + (Number(row[k]) || 0), 0);
+    const total = keys.reduce((s, k) => s + (Number(row[k]) || 0), 0);
+    if (!total) return row;
     const out = { ...row };
-    keys.forEach(k => {
-      out[k] = total === 0 ? 0 : ((Number(row[k]) || 0) / total) * 100;
-    });
+    keys.forEach(k => { out[k] = ((Number(row[k]) || 0) / total) * 100; });
     return out;
   });
+}
+
+const COLORS = ['#2563eb', '#f59e0b', '#10b981', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16', '#f97316', '#6366f1'];
+
+function pivotRamp(rows, groupKey, valueKey) {
+  const byDate = {};
+  rows.forEach(r => {
+    if (!r.date || r[groupKey] == null) return;
+    if (!byDate[r.date]) byDate[r.date] = { date: r.date };
+    byDate[r.date][r[groupKey]] = r[valueKey];
+  });
+  return Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
 }
 
 function downloadCSV(filename, rows) {
@@ -178,6 +188,8 @@ export default function Dashboard() {
   const [openWeightKeys, setOpenWeightKeys] = useState([]);
   const [providerDaily, setProviderDaily] = useState([]);
   const [providerKeys, setProviderKeys] = useState([]);
+  const [rampSeries, setRampSeries] = useState([]);
+  const [rampKeys, setRampKeys] = useState([]);
   const [modelByProviderDaily, setModelByProviderDaily] = useState([]);
   const [modelByProviderKeys, setModelByProviderKeys] = useState([]);
   const [modelByProvider, setModelByProvider] = useState('deepseek');
@@ -341,6 +353,30 @@ export default function Dashboard() {
           });
 
           setConsolidatedData(merged);
+        } else if (tab.startsWith('ramp-')) {
+          const datasetMap = {
+            'ramp-adoption': 'adoption',
+            'ramp-spend-per-employee': 'spend-per-employee',
+            'ramp-token-spend': 'token-spend-share',
+            'ramp-token-volume': 'token-volume-share',
+          };
+          const ds = datasetMap[tab];
+          if (!ds) throw new Error('Unknown Ramp dataset');
+          const res = await fetch(`/api/ramp?dataset=${ds}`);
+          const json = await res.json();
+          if (cancelled) return;
+          if (json.error || json.status === 'missing') throw new Error(json.note || json.error || 'Failed to load Ramp data');
+          setRampSeries(json.series || []);
+          // Derive keys for share charts
+          if (ds.includes('share')) {
+            const makers = [...new Set((json.series || []).map(r => r.maker))].filter(Boolean);
+            setRampKeys(makers);
+          } else if (ds === 'adoption') {
+            const series = [...new Set((json.series || []).map(r => r.series))].filter(Boolean);
+            setRampKeys(series);
+          } else {
+            setRampKeys(['median', 'p90', 'p99', 'top10', 'top1']);
+          }
         } else {
           const [volRes, priceRes] = await Promise.all([
             fetch(`/api/data?provider=${provider}&days=${days}`),
@@ -666,11 +702,52 @@ export default function Dashboard() {
           </BarChart>
         </ResponsiveContainer>
       ) : tab === 'ramp-adoption' || tab === 'ramp-spend-per-employee' || tab === 'ramp-token-spend' || tab === 'ramp-token-volume' ? (
-        <div style={{ padding: 40, textAlign: 'center', color: '#666' }}>
-          <h3>Ramp AI Index — {tab.replace('ramp-', '').replace(/-/g, ' ')}</h3>
-          <p>Data collection is running via Grok Bot (daily at 9:30 PM ET).</p>
-          <p>Latest known: Anthropic ~59% of token spend and volume (week ending Nov 15 2026). Adoption ~57% (Oct 2026).</p>
-          <p style={{ fontSize: 13, marginTop: 16 }}>Wiring the stored snapshots into this view next.</p>
+        rampSeries.length === 0 ? <div style={{ padding: 20 }}>Loading Ramp data…</div> :
+        <div>
+          <h3 style={{ margin: '0 0 8px 0' }}>Ramp AI Index — {tab.replace('ramp-', '').replace(/-/g, ' ')}</h3>
+          {tab === 'ramp-adoption' ? (
+            <ResponsiveContainer width="100%" height={520}>
+              <ComposedChart data={pivotRamp(rampSeries, 'series', 'rate')} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} />
+                <Tooltip formatter={(value) => value != null ? value.toFixed(1) + '%' : '—'} />
+                <Legend />
+                {rampKeys.map((s, i) => (
+                  <Line key={s} type="monotone" dataKey={s} stroke={COLORS[i % COLORS.length]} name={s} dot={false} strokeWidth={2} />
+                ))}
+              </ComposedChart>
+            </ResponsiveContainer>
+          ) : tab === 'ramp-spend-per-employee' ? (
+            <ResponsiveContainer width="100%" height={520}>
+              <ComposedChart data={rampSeries} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                <YAxis />
+                <Tooltip formatter={(value) => value != null ? '$' + Number(value).toFixed(0) : '—'} />
+                <Legend />
+                <Line type="monotone" dataKey="median" stroke="#2563eb" name="Median" strokeWidth={2} />
+                <Line type="monotone" dataKey="p90" stroke="#f59e0b" name="P90" strokeWidth={2} />
+                <Line type="monotone" dataKey="top10" stroke="#10b981" name="Top 10%" strokeWidth={2} />
+                <Line type="monotone" dataKey="top1" stroke="#ef4444" name="Top 1%" strokeWidth={2} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          ) : (
+            <ResponsiveContainer width="100%" height={520}>
+              <BarChart data={pivotRamp(rampSeries, 'maker', 'share')} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={[0, 100]} />
+                <Tooltip formatter={(value) => value != null ? value.toFixed(1) + '%' : '—'} />
+                <Legend />
+                {rampKeys.map((m, i) => (
+                  visible[m] !== false && (
+                    <Bar key={m} dataKey={m} stackId="a" fill={COLORS[i % COLORS.length]} name={m} />
+                  )
+                ))}
+              </BarChart>
+            </ResponsiveContainer>
+          )}
         </div>
       ) : tab === 'providers' ? (
         providerDaily.length === 0 ? <div style={{ padding: 20 }}>No provider data</div> :
