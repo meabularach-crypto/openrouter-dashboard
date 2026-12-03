@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+import rampPricesModule from '../../../data/ramp/ramp-prices.js';
+
+const RAMP_PRICES = rampPricesModule.default || rampPricesModule;
 
 // Last-resort static approximations if both Ramp and Guru are missing a date.
 const HISTORICAL = {
@@ -18,134 +21,105 @@ function median(arr) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-// Load Ramp's daily blended token prices via the /api/ramp route (HTTP),
-// which is the one parser that knows the file's structure. Avoids the
-// Vercel filesystem bundling issue with loose JSON data files.
-async function loadRampPrices() {
+async function loadGuruPrices(provider) {
+  const guruByDate = {};
   try {
-    const base = process.env.VERCEL_URL
-      ? `https://${process.env.VERCEL_URL}`
-      : 'http://localhost:3000';
-    const res = await fetch(`${base}/api/ramp?dataset=token-prices`, {
+    const res = await fetch('https://www.aipricing.guru/api/price-history.json', {
       next: { revalidate: 3600 },
     });
-    if (!res.ok) return {};
-    const json = await res.json();
-    const rows = Array.isArray(json.series) ? json.series : [];
-    const byDate = {};
-    for (const row of rows) {
-      const date = (row.date || '').slice(0, 10);
-      if (!date) continue;
-      if (!byDate[date]) byDate[date] = {};
-      // Handle { date, maker, price } shape
-      if (row.maker && row.price != null) {
-        byDate[date][String(row.maker).toLowerCase()] = Number(row.price);
-      }
-      // Handle { date, anthropic, openai, ... } shape
-      for (const [k, v] of Object.entries(row)) {
-        if (k === 'date') continue;
-        const n = Number(v);
-        if (!isNaN(n) && n > 0) byDate[date][k.toLowerCase()] = n;
-      }
+    if (!res.ok) return guruByDate;
+    const data = await res.json();
+    for (const snap of data.snapshots || []) {
+      const date = (snap.date || '').slice(0, 10);
+      const models = (snap.models || []).filter(m => m.provider === provider);
+      if (!date || !models.length) continue;
+
+      const preferredIds = PREFERRED[provider] || [];
+      const preferred = models.filter(m =>
+        preferredIds.some(p => (m.id || '').includes(p) || (m.name || '').toLowerCase().includes(p))
+      );
+      const useModels = preferred.length >= 2 ? preferred : models;
+
+      const inputs = useModels.map(m => m.inputPerM).filter(n => n != null && n > 0);
+      const outputs = useModels.map(m => m.outputPerM).filter(n => n != null && n > 0);
+      if (!inputs.length) continue;
+
+      guruByDate[date] = {
+        median_input: median(inputs),
+        median_output: median(outputs.length ? outputs : inputs),
+        n_models: useModels.length,
+      };
     }
-    return byDate;
-  } catch (_) {
-    return {};
+  } catch (_) { /* Guru unavailable; Ramp + static still work */ }
+  return guruByDate;
+}
+
+function priceRow(date, input, output, nModels, source) {
+  return {
+    date,
+    median_input: input,
+    median_output: output,
+    avg_input: input,
+    avg_output: output,
+    n_models: nModels,
+    source,
+  };
+}
+
+function buildWindows(series) {
+  const windows = [];
+  for (const row of series) {
+    const last = windows[windows.length - 1];
+    if (last && last.source === row.source) {
+      last.end = row.date;
+      last.days += 1;
+    } else {
+      windows.push({ source: row.source, start: row.date, end: row.date, days: 1 });
+    }
   }
+  return windows;
 }
 
 export async function GET(req) {
   const url = new URL(req.url);
   const provider = (url.searchParams.get('provider') || 'anthropic').toLowerCase();
 
-  const rampByDate = await loadRampPrices();
+  const guruByDate = await loadGuruPrices(provider);
 
-  // Fetch Guru as a fallback for dates Ramp doesn't cover.
-  let guruByDate = {};
-  try {
-    const res = await fetch('https://www.aipricing.guru/api/price-history.json', {
-      next: { revalidate: 3600 },
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const snaps = data.snapshots || [];
-      for (const snap of snaps) {
-        const date = snap.date;
-        const models = (snap.models || []).filter(m => m.provider === provider);
-        if (!models.length) continue;
-
-        const preferredIds = PREFERRED[provider] || [];
-        const preferred = models.filter(m =>
-          preferredIds.some(p => (m.id || '').includes(p) || (m.name || '').toLowerCase().includes(p))
-        );
-        const useModels = preferred.length >= 2 ? preferred : models;
-
-        const inputs = useModels.map(m => m.inputPerM).filter(n => n != null && n > 0);
-        const outputs = useModels.map(m => m.outputPerM).filter(n => n != null && n > 0);
-        if (!inputs.length) continue;
-
-        const medIn = median(inputs);
-        const medOut = median(outputs);
-
-        guruByDate[date] = {
-          date,
-          median_input: medIn,
-          median_output: medOut,
-          avg_input: medIn,
-          avg_output: medOut,
-          n_models: useModels.length,
-          source: preferred.length >= 2 ? 'aipricing.guru (workhorse blend)' : 'aipricing.guru (all models)',
-        };
-      }
-    }
-  } catch (_) { /* Guru unavailable; Ramp + static still work */ }
+  // Ramp is primary for the entire range: 2025-01-01 through yesterday (UTC).
+  const start = new Date('2025-01-01T00:00:00Z');
+  const end = new Date();
+  end.setUTCHours(0, 0, 0, 0);
+  end.setUTCDate(end.getUTCDate() - 1);
 
   const byDate = {};
-
-  // Ramp is primary for the entire range: 2025-01-01 through yesterday.
-  const start = new Date('2025-01-01T00:00:00Z);
-  const end = new Date();
-  end.setUTCDate(end.getUTCDate() - 1);
   for (let d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
     const date = d.toISOString().slice(0, 10);
-    const rampPrice = rampByDate[date] && rampByDate[date][provider];
-    if (rampPrice != null && rampPrice > 0) {
-      byDate[date] = {
-        date,
-        median_input: rampPrice,
-        median_output: rampPrice,
-        avg_input: rampPrice,
-        avg_output: rampPrice,
-        n_models: 0,
-        source: 'ramp-blended-price (single $/M mapped to input+output)',
-      };
-    } else if (guruByDate[date]) {
-      byDate[date] = guruByDate[date];
-    } else if (HISTORICAL[provider]) {
-      const hist = HISTORICAL[provider];
-      byDate[date] = {
-        date,
-        median_input: hist.input,
-        median_output: hist.output,
-        avg_input: hist.input,
-        avg_output: hist.output,
-        n_models: 0,
-        source: 'historical-approximation (last resort)',
-      };
+    const ramp = RAMP_PRICES[date] && Number(RAMP_PRICES[date][provider]);
+    const guru = guruByDate[date];
+    const hist = HISTORICAL[provider];
+    if (ramp != null && ramp > 0) {
+      byDate[date] = priceRow(date, ramp, ramp, 0, 'ramp_primary');
+    } else if (guru) {
+      byDate[date] = priceRow(date, guru.median_input, guru.median_output, guru.n_models, 'guru_fallback');
+    } else if (hist) {
+      byDate[date] = priceRow(date, hist.input, hist.output, 0, 'static_fallback');
     }
   }
 
   const series = Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
+  const rampDates = Object.keys(RAMP_PRICES).sort();
 
   return NextResponse.json({
     series,
     daily: series,
     meta: {
       provider,
-      source: 'Ramp blended prices (primary, full range via /api/ramp) + AI Pricing Guru (fallback) + static last-resort fill)',
-      rampDatesLoaded: Object.keys(rampByDate).length,
+      rangeStart: start.toISOString().slice(0, 10),
+      rangeEnd: end.toISOString().slice(0, 10),
+      priceSourceWindows: buildWindows(series),
+      rampCoverage: rampDates.length ? { start: rampDates[0], end: rampDates[rampDates.length - 1] } : null,
       guruDatesLoaded: Object.keys(guruByDate).length,
-      historicalFilled: !!HISTORICAL[provider],
       fetchedAt: new Date().toISOString(),
     },
   });
