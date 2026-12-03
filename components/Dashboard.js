@@ -318,32 +318,36 @@ function trendFromFit(fit, xKey, yKey, xs) {
   ];
 }
 
-function Q4ProjectionPanel({ proj, isDollar, sourceLabel, unitNote, extraNote }) {
+// Revenue implied by a quarterly-revenue trend fit at a projected Q4 X value.
+function impliedQ4Revenue(fit, x) {
+  if (!fit || x == null || !Number.isFinite(Number(x))) return null;
+  return fit.intercept + fit.slope * Number(x);
+}
+
+// Bottom panel on the correlation tabs: projected Q4 2026 Anthropic QUARTERLY
+// REVENUE in $B for both scenarios. Each projected Q4 spend/index total is
+// converted with the quarterly-revenue trend fit (reported quarterly revenue vs
+// quarterly spend/index), which is fit on historical quarters only.
+function Q4ProjectionPanel({ proj, flatRevenueB, growthRevenueB, fitPoints, sourceLabel }) {
   if (!proj) return null;
-  const fmt = (v) => {
-    if (v == null || !Number.isFinite(Number(v))) return '—';
-    const n = Number(v);
-    if (isDollar) return '$' + (n / 1e6).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + 'M';
-    return n.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  };
+  const fmtB = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : '$' + Number(v).toFixed(2) + 'B');
   const pct = proj.growth != null ? `${proj.growth >= 0 ? '+' : ''}${(proj.growth * 100).toFixed(1)}%` : '—';
   return (
     <div style={{ marginTop: 12, padding: '10px 14px', background: '#1e293b', border: '1px solid #334155', borderRadius: 8, color: '#e2e8f0', fontSize: 13 }}>
       <div style={{ fontWeight: 600, marginBottom: 6 }}>
-        Projected Q4 2026 Anthropic spend <span style={{ fontWeight: 400, color: '#94a3b8' }}>· {sourceLabel}{unitNote ? ` · ${unitNote}` : ''}</span>
+        Projected Q4 2026 Anthropic quarterly revenue <span style={{ fontWeight: 400, color: '#94a3b8' }}>· from {sourceLabel}, converted with the quarterly-revenue trend line</span>
       </div>
       <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', fontSize: 15 }}>
-        <div><span style={{ color: Q4_FLAT_COLOR }}>◇</span> Flat hold: <b>{fmt(proj.flatTotal)}</b></div>
-        <div><span style={{ color: Q4_GROWTH_COLOR }}>★</span> Trailing-2wk growth: <b>{fmt(proj.growthTotal)}</b></div>
+        <div><span style={{ color: Q4_FLAT_COLOR }}>◇</span> (a) Flat hold: <b>{fmtB(flatRevenueB)} projected Q4 revenue</b></div>
+        <div><span style={{ color: Q4_GROWTH_COLOR }}>★</span> (b) Trailing-2wk growth: <b>{fmtB(growthRevenueB)} projected Q4 revenue</b></div>
       </div>
       <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 6, color: '#cbd5e1', fontSize: 12 }}>
-        <span>QTD (Oct 1 – {formatIsoDate(proj.latestDate)}): <b>{fmt(proj.qtd)}</b></span>
+        <span>Data through {formatIsoDate(proj.latestDate)}</span>
         <span>{proj.daysRemaining} days remaining in Q4 after latest data</span>
         <span>Trailing-14-day YoY growth: {pct}</span>
-        <span>Latest daily: {isDollar ? '$' + Math.round(proj.lastDaily).toLocaleString() : fmt(proj.lastDaily)}</span>
       </div>
       <div style={{ marginTop: 6, color: '#94a3b8', fontSize: 11, lineHeight: 1.4 }}>
-        Flat hold carries the latest daily value through Dec 31. Trailing-2wk growth: g = last 14 days vs the same 14 dates a year earlier; each remaining day = that date's value one year earlier × (1 + g). Totals = QTD + projected remainder. Recomputed from the loaded data on every load.{extraNote ? ` ${extraNote}` : ''}
+        (a) Flat hold carries the latest daily value through Dec 31. (b) Trailing-2wk growth: g = last 14 days vs the same 14 dates a year earlier; each remaining day = that date&apos;s value one year earlier × (1 + g). Each projected Q4 total is converted to quarterly revenue with the trend line fit on the {fitPoints != null ? fitPoints + ' ' : ''}historical quarterly revenue points only (projected Q4 points are excluded from the fit). Not reported revenue. Recomputed from the loaded data on every load.
       </div>
     </div>
   );
@@ -1427,12 +1431,14 @@ export default function Dashboard() {
             // The quarterly chart X sums 13 whole weekly values per quarter (91
             // days), so scale the 92-day Q4 daily total by 91/92 to match.
             const rampQScale = rampProj ? 91 / rampProj.quarterDays : 1;
-            const rampFit = isRevenue ? linearFit(points, 'index', 'revenue') : null;
+            const rampRevPoints = pairRevenueWithQuarterly(rampRevenue, rampData);
+            const rampRevFit = linearFit(rampRevPoints, 'index', 'revenue');
+            const rampFit = isRevenue ? rampRevFit : null;
             const rampMarkers = isRevenue && rampProj
               ? q4ProjectionMarkers(rampFit, rampProj.flatTotal * rampQScale, rampProj.growthTotal != null ? rampProj.growthTotal * rampQScale : null, 'index')
               : [];
             const trend = isRevenue && rampFit
-              ? trendFromFit(rampFit, 'index', yKey, [...points.map(p => p.index), ...rampMarkers.map(m => m.index)])
+              ? trendFromFit(rampFit, 'index', yKey, points.map(p => p.index))
               : scatterTrend(points, 'index', yKey, yKey);
             const xLabel = isRevenue
               ? 'Ramp token-spend index (quarterly sum)'
@@ -1489,9 +1495,10 @@ export default function Dashboard() {
                 )}
                 <Q4ProjectionPanel
                   proj={rampProj}
-                  isDollar={false}
-                  sourceLabel={`Ramp weekly token-spend index spread to days, data through week ending ${rampProj ? formatIsoDate(rampProj.latestDate) : '—'}`}
-                  unitNote="Ramp index units, not dollars"
+                  flatRevenueB={impliedQ4Revenue(rampRevFit, rampProj ? rampProj.flatTotal * rampQScale : null)}
+                  growthRevenueB={impliedQ4Revenue(rampRevFit, rampProj && rampProj.growthTotal != null ? rampProj.growthTotal * rampQScale : null)}
+                  fitPoints={rampRevPoints.length}
+                  sourceLabel="Ramp weekly token-spend index"
                 />
               </div>
             );
@@ -1760,14 +1767,16 @@ export default function Dashboard() {
           const orProj = provider === 'anthropic'
             ? projectQ4_2026((corrSpend.anthropic || []).map(d => ({ date: d.date, value: d.spend })))
             : null;
-          const orFit = isRevenue ? linearFit(points, 'spend', 'revenue') : null;
+          const orRevPoints = corrRevenuePoints.filter(p => p.provider === 'anthropic');
+          const orRevFit = linearFit(orRevPoints, 'spend', 'revenue');
+          const orFit = isRevenue ? orRevFit : null;
           const orMarkers = isRevenue && orProj
             ? q4ProjectionMarkers(orFit, orProj.flatTotal, orProj.growthTotal, 'spend')
             : [];
           // Use yKey as the trend output field so the line shares the YAxis dataKey
           // (arr or revenue), matching the Ramp Anthropic Correlation chart.
           const trend = isRevenue && orFit
-            ? trendFromFit(orFit, 'spend', yKey, [...points.map(p => p.spend), ...orMarkers.map(m => m.spend)])
+            ? trendFromFit(orFit, 'spend', yKey, points.map(p => p.spend))
             : scatterTrend(points, 'spend', yKey, yKey);
           const rVal = formatCorrR(pearsonR(points, 'spend', yKey));
           const rText = points.length ? `${label} n = ${points.length}${rVal ? `, r = ${rVal}` : ''}` : '';
@@ -1832,7 +1841,9 @@ export default function Dashboard() {
               {provider === 'anthropic' && (
                 <Q4ProjectionPanel
                   proj={orProj}
-                  isDollar
+                  flatRevenueB={impliedQ4Revenue(orRevFit, orProj ? orProj.flatTotal : null)}
+                  growthRevenueB={impliedQ4Revenue(orRevFit, orProj ? orProj.growthTotal : null)}
+                  fitPoints={orRevPoints.length}
                   sourceLabel="estimated OpenRouter spend"
                 />
               )}
