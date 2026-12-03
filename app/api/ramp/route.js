@@ -26,7 +26,7 @@ export async function GET(req) {
     'spend-per-employee': { file: 'spend_per_employee.json', note: 'Monthly AI spend per employee (USD). Overall series.' },
     'ai-share-of-spend': { file: 'ai_share_of_spend.json', note: 'Monthly AI share of business spend excluding payroll (percent).' },
     'token-prices': { file: 'token_prices.json', note: 'Daily blended price per million tokens (Anthropic, OpenAI, blend).' },
-    'anthropic-token-spend-quarterly': { file: 'anthropic_token_spend_quarterly.json', note: 'Quarterly sum of Anthropic token-spend share (temporary proxy).' },
+    'anthropic-token-spend-quarterly': { file: 'anthropic_token_spend_quarterly.json', note: 'Quarterly sum of weekly Anthropic token spend index.' },
   };
 
   const entry = map[dataset];

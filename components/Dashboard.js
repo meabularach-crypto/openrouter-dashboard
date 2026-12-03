@@ -145,7 +145,7 @@ function pivotRampRows(rows, keyField, valueField) {
       keys.push(key);
     }
   }
-  return { rows: Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date)), keys };
+  return { rows: Array.from(byDate.values()).sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))), keys };
 }
 
 function groupTinyMakers(wideRows, makers, threshold = 1) {
@@ -950,7 +950,7 @@ export default function Dashboard() {
           }
 
           if (tab === 'ramp-spend-per-employee') {
-            const rows = filterRowsByLookback([...rampData].sort((a, b) => a.date.localeCompare(b.date)), days);
+            const rows = filterRowsByLookback([...rampData].filter(r => r && typeof r.date === 'string').sort((a, b) => a.date.localeCompare(b.date)), days);
             const series = SPEND_SERIES.filter(s => (s.key !== 'p99' && s.key !== 'top1') || rampShowExtremes);
             return (
               <div>
@@ -998,8 +998,16 @@ export default function Dashboard() {
           }
 
           if (tab === 'ramp-corr') {
-            // Pair quarterly Ramp token-spend index with Anthropic ARR points
-            const quarterly = rampData || [];
+            // Pair quarterly Ramp token-spend index with Anthropic ARR points.
+            // Guard the shape: after a tab switch, rampData still holds the previous
+            // tab's rows for one render (they have date/maker, not quarter), and
+            // q.quarter.slice would throw a client-side exception.
+            const quarterly = (rampData || []).filter(
+              q => q && typeof q.quarter === 'string' && q.quarter.length >= 6 && q.index != null
+            );
+            if (!quarterly.length) {
+              return <div style={{ padding: 20 }}>Loading…</div>;
+            }
             const arrPoints = ARR_POINTS.anthropic || [];
             const points = quarterly.map(q => {
               // Map quarter to a representative ARR point near the end of the quarter
@@ -1030,14 +1038,14 @@ export default function Dashboard() {
                   </ScatterChart>
                 </ResponsiveContainer>
                 <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
-                  Temporary: x-axis is the sum of weekly token-spend share for Anthropic (proxy until absolute index lands). Y-axis is hard-coded reported ARR. Data through week ending 2026-11-15.
+                  X-axis is the quarterly sum of weekly Anthropic token spend index. Y-axis is hard-coded reported ARR. 2026-Q4 is partial (6 of 13 weeks, through Nov 15).
                 </p>
               </div>
             );
           }
 
           if (tab === 'ramp-ai-share') {
-            const rows = filterRowsByLookback([...rampData].sort((a, b) => a.date.localeCompare(b.date)), days);
+            const rows = filterRowsByLookback([...rampData].filter(r => r && typeof r.date === 'string').sort((a, b) => a.date.localeCompare(b.date)), days);
             return (
               <div>
                 <ResponsiveContainer width="100%" height={520}>
