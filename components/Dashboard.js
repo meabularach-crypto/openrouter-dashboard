@@ -78,6 +78,87 @@ function isRampIndexRow(row) {
   return Boolean(row && typeof row.date === 'string' && row.maker != null && row.value != null && Number.isFinite(Number(row.value)));
 }
 
+function isRampQuarterIndexRow(row) {
+  return Boolean(row && typeof row.quarter === 'string' && row.quarter.length >= 6 && row.index != null && Number.isFinite(Number(row.index)));
+}
+
+function isRampTrailing28Row(row) {
+  return Boolean(row && typeof row.date === 'string' && row.index != null && Number.isFinite(Number(row.index)));
+}
+
+function isRampRevenueRow(row) {
+  return Boolean(row && typeof row.quarter === 'string' && row.revenue_usd_b != null && Number.isFinite(Number(row.revenue_usd_b)));
+}
+
+function pearsonR(points, xKey, yKey) {
+  const pts = (points || []).filter(p => p && Number.isFinite(Number(p[xKey])) && Number.isFinite(Number(p[yKey])));
+  const n = pts.length;
+  if (n < 2) return null;
+  let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0, sumYY = 0;
+  for (const p of pts) {
+    const x = Number(p[xKey]);
+    const y = Number(p[yKey]);
+    sumX += x;
+    sumY += y;
+    sumXY += x * y;
+    sumXX += x * x;
+    sumYY += y * y;
+  }
+  const den = Math.sqrt((n * sumXX - sumX * sumX) * (n * sumYY - sumY * sumY));
+  if (!den) return null;
+  return (n * sumXY - sumX * sumY) / den;
+}
+
+function scatterTrend(points, xKey, yKey, outYKey = 'trend') {
+  const pts = (points || []).filter(p => p && Number.isFinite(Number(p[xKey])) && Number.isFinite(Number(p[yKey])));
+  if (pts.length < 2) return [];
+  const n = pts.length;
+  let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
+  for (const p of pts) {
+    const x = Number(p[xKey]);
+    const y = Number(p[yKey]);
+    sumX += x;
+    sumY += y;
+    sumXY += x * y;
+    sumXX += x * x;
+  }
+  const denom = n * sumXX - sumX * sumX;
+  if (!denom) return [];
+  const slope = (n * sumXY - sumX * sumY) / denom;
+  const intercept = (sumY - slope * sumX) / n;
+  const xs = pts.map(p => Number(p[xKey]));
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  return [
+    { [xKey]: minX, [outYKey]: intercept + slope * minX },
+    { [xKey]: maxX, [outYKey]: intercept + slope * maxX },
+  ];
+}
+
+function pairArrWithTrailing28(arrPoints, trailing) {
+  const series = (trailing || []).filter(isRampTrailing28Row).slice().sort((a, b) => a.date.localeCompare(b.date));
+  return (arrPoints || []).map(p => {
+    if (!p || typeof p.date !== 'string' || p.arr == null || !Number.isFinite(Number(p.arr))) return null;
+    const prior = series.filter(t => t.date <= p.date).pop();
+    if (!prior) return null;
+    return { date: p.date, week_end: prior.date, index: Number(prior.index), arr: Number(p.arr) };
+  }).filter(Boolean);
+}
+
+function pairRevenueWithQuarterly(revenue, quarterly) {
+  const byQ = Object.fromEntries((revenue || []).filter(isRampRevenueRow).map(r => [r.quarter, r]));
+  return (quarterly || []).filter(isRampQuarterIndexRow).map(q => {
+    const r = byQ[q.quarter];
+    if (!r) return null;
+    return { quarter: q.quarter, index: Number(q.index), revenue: Number(r.revenue_usd_b) };
+  }).filter(Boolean);
+}
+
+function formatCorrR(r) {
+  if (r == null || !Number.isFinite(r)) return null;
+  return r.toFixed(3);
+}
+
 const RAMP_MAKER_COLORS = {
   anthropic: PROVIDER_COLORS.anthropic,
   openai: PROVIDER_COLORS.openai,
@@ -386,6 +467,9 @@ export default function Dashboard() {
   const [rampLogScale, setRampLogScale] = useState(false);
   const [rampShowExtremes, setRampShowExtremes] = useState(false);
   const [rampTokenMode, setRampTokenMode] = useState('share');
+  const [rampCorrMode, setRampCorrMode] = useState('arr');
+  const [rampTrailing28, setRampTrailing28] = useState([]);
+  const [rampRevenue, setRampRevenue] = useState([]);
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -404,29 +488,53 @@ export default function Dashboard() {
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`/api/ramp?dataset=${rampDatasetFor(tab, rampTokenMode)}`);
-        const json = await res.json();
-        if (cancelled) return;
-        if (json.error) throw new Error(json.error);
-        if (json.status && json.status !== 'ok') {
-          throw new Error(json.note || 'Failed to load Ramp data');
-        }
-        setRampData(json.series || []);
-        setRampNote(json.note || '');
-        setRampMeta(json.meta || null);
-        setVisible(prev => {
-          const next = { ...prev };
-          if (tab === 'ramp-adoption') {
-            const names = Array.from(new Set((json.series || []).map(r => r.series)));
-            names.forEach(s => { if (next[s] === undefined) next[s] = true; });
-          } else if (tab === 'ramp-spend-per-employee') {
-            ['median', 'p90', 'top10'].forEach(k => { if (next[k] === undefined) next[k] = true; });
-          } else {
-            const makers = Array.from(new Set((json.series || []).map(r => r.maker)));
-            makers.concat(['other']).forEach(m => { if (next[m] === undefined) next[m] = true; });
+        const check = (json) => {
+          if (json.error) throw new Error(json.error);
+          if (json.status && json.status !== 'ok') {
+            throw new Error(json.note || 'Failed to load Ramp data');
           }
-          return next;
-        });
+          return json;
+        };
+        if (tab === 'ramp-corr') {
+          const [idxRes, trailRes, revRes] = await Promise.all([
+            fetch('/api/ramp?dataset=anthropic-token-spend-quarterly'),
+            fetch('/api/ramp?dataset=anthropic-token-spend-trailing28'),
+            fetch('/api/ramp?dataset=anthropic-quarterly-revenue'),
+          ]);
+          const [idxJson, trailJson, revJson] = await Promise.all([
+            idxRes.json().then(check),
+            trailRes.json().then(check),
+            revRes.json().then(check),
+          ]);
+          if (cancelled) return;
+          setRampData(idxJson.series || []);
+          setRampTrailing28(trailJson.series || []);
+          setRampRevenue(revJson.series || []);
+          setRampNote(idxJson.note || '');
+          setRampMeta(idxJson.meta || null);
+        } else {
+          const res = await fetch(`/api/ramp?dataset=${rampDatasetFor(tab, rampTokenMode)}`);
+          const json = check(await res.json());
+          if (cancelled) return;
+          setRampData(json.series || []);
+          setRampTrailing28([]);
+          setRampRevenue([]);
+          setRampNote(json.note || '');
+          setRampMeta(json.meta || null);
+          setVisible(prev => {
+            const next = { ...prev };
+            if (tab === 'ramp-adoption') {
+              const names = Array.from(new Set((json.series || []).map(r => r.series)));
+              names.forEach(s => { if (next[s] === undefined) next[s] = true; });
+            } else if (tab === 'ramp-spend-per-employee') {
+              ['median', 'p90', 'top10'].forEach(k => { if (next[k] === undefined) next[k] = true; });
+            } else {
+              const makers = Array.from(new Set((json.series || []).map(r => r.maker)));
+              makers.concat(['other']).forEach(m => { if (next[m] === undefined) next[m] = true; });
+            }
+            return next;
+          });
+        }
       } catch (e) {
         if (!cancelled) setError(e.message);
       } finally {
@@ -660,6 +768,13 @@ export default function Dashboard() {
     else if (tab === 'open-weight') downloadCSV(`open_weight_share_${days}.csv`, openWeightWeekly);
     else if (tab === 'providers') downloadCSV(`providers_${days}d.csv`, providerDaily);
     else if (tab === 'models-by-provider') downloadCSV(`model_mix_${modelByProvider}_${days}d.csv`, modelByProviderDaily);
+    else if (tab === 'ramp-corr') {
+      if (rampCorrMode === 'revenue') {
+        downloadCSV('ramp_anthropic_corr_revenue.csv', pairRevenueWithQuarterly(rampRevenue, rampData));
+      } else {
+        downloadCSV('ramp_anthropic_corr_arr.csv', pairArrWithTrailing28(ARR_POINTS.anthropic, rampTrailing28));
+      }
+    }
     else if (isRampTab(tab)) {
       const dataset = rampDatasetFor(tab, rampTokenMode);
       const isTokenTab = tab === 'ramp-token-spend' || tab === 'ramp-token-volume';
@@ -823,6 +938,7 @@ export default function Dashboard() {
 
       {isRampTab(tab) && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+          {tab !== 'ramp-corr' && (
           <label>Lookback:&nbsp;
             <select value={days} onChange={e => setDays(e.target.value)}>
               <option value={90}>90 days</option>
@@ -832,6 +948,21 @@ export default function Dashboard() {
               <option value="all">All</option>
             </select>
           </label>
+          )}
+          {tab === 'ramp-corr' && (
+            <div style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden' }}>
+              <button
+                type="button"
+                onClick={() => setRampCorrMode('arr')}
+                style={{ padding: '6px 12px', border: 'none', cursor: 'pointer', background: rampCorrMode === 'arr' ? '#111' : '#fff', color: rampCorrMode === 'arr' ? '#fff' : '#111' }}
+              >ARR</button>
+              <button
+                type="button"
+                onClick={() => setRampCorrMode('revenue')}
+                style={{ padding: '6px 12px', border: 'none', cursor: 'pointer', background: rampCorrMode === 'revenue' ? '#111' : '#fff', color: rampCorrMode === 'revenue' ? '#fff' : '#111' }}
+              >Quarterly revenue</button>
+            </div>
+          )}
           {tab === 'ramp-spend-per-employee' && (
             <>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1065,47 +1196,62 @@ export default function Dashboard() {
           }
 
           if (tab === 'ramp-corr') {
-            // Pair quarterly Ramp token-spend index with Anthropic ARR points.
-            // Guard the shape: after a tab switch, rampData still holds the previous
-            // tab's rows for one render (they have date/maker, not quarter), and
-            // q.quarter.slice would throw a client-side exception.
-            const quarterly = (rampData || []).filter(
-              q => q && typeof q.quarter === 'string' && q.quarter.length >= 6 && q.index != null
-            );
-            if (!quarterly.length) {
+            // Guard shapes: after a tab or mode switch, state may still hold the
+            // previous tab's rows for one render. Do not read .quarter/.date until
+            // the expected fields are present, or the chart will throw.
+            const isRevenue = rampCorrMode === 'revenue';
+            const points = isRevenue
+              ? pairRevenueWithQuarterly(rampRevenue, rampData)
+              : pairArrWithTrailing28(ARR_POINTS.anthropic, rampTrailing28);
+            const ready = isRevenue
+              ? (rampData || []).some(isRampQuarterIndexRow) && (rampRevenue || []).some(isRampRevenueRow)
+              : (rampTrailing28 || []).some(isRampTrailing28Row);
+            if (!ready) {
               return <div style={{ padding: 20 }}>Loading…</div>;
             }
-            const arrPoints = ARR_POINTS.anthropic || [];
-            const points = quarterly.map(q => {
-              // Map quarter to a representative ARR point near the end of the quarter
-              const year = q.quarter.slice(0, 4);
-              const qNum = q.quarter.slice(-1);
-              const endMonth = qNum === '1' ? '03' : qNum === '2' ? '06' : qNum === '3' ? '09' : '12';
-              const target = `${year}-${endMonth}-15`;
-              const nearest = arrPoints.reduce((best, p) => {
-                const d1 = new Date(p.date);
-                const d2 = new Date(target);
-                if (isNaN(d1) || isNaN(d2)) return best;
-                const diff = Math.abs(d1 - d2);
-                return (!best || diff < best.diff) ? { ...p, diff } : best;
-              }, null);
-              return nearest ? { quarter: q.quarter, index: q.index, arr: nearest.arr, date: nearest.date } : null;
-            }).filter(Boolean);
+            if (!points.length) {
+              return <div style={{ padding: 20 }}>No matched points for this mode.</div>;
+            }
+            const yKey = isRevenue ? 'revenue' : 'arr';
+            const rVal = formatCorrR(pearsonR(points, 'index', yKey));
+            const trend = scatterTrend(points, 'index', yKey, yKey);
+            const xLabel = isRevenue
+              ? 'Ramp token-spend index (quarterly sum)'
+              : 'Trailing 28-day (4-week) Ramp index';
+            const yLabel = isRevenue ? 'Quarterly revenue ($B)' : 'Reported ARR';
+            const caption = isRevenue
+              ? `X-axis is the quarterly sum of weekly Anthropic token spend index. Y-axis is GAAP quarterly revenue from Anthropic's Form 424B4 (filed Nov 19, 2026) and S-1/A (filed Nov 2, 2026), Quarterly Consolidated Statements of Operations (unaudited). Fiscal quarters end on calendar quarter-ends (March 31, June 30, September 30, December 31). ${points.length} matched quarters (2025-Q1 through 2026-Q3). 2026-Q4 is omitted: the Ramp series is partial through Nov 15 and Anthropic has not reported that quarter (no 10-Q since the Nov 19, 2026 listing).${rVal ? ` r = ${rVal}.` : ''}`
+              : `X-axis is the trailing 28-day (4-week) sum of weekly Anthropic token spend index, using the week ending on or just before each ARR date. Y-axis is hard-coded reported ARR from the dashboard (no filing citation in the repo). The Jan 1, 2025 $1B ARR point is omitted because Ramp weekly data starts the week ending Jan 12, 2025, so no 4-week window precedes that date. n = ${points.length}.${rVal ? ` r = ${rVal}.` : ''}`;
 
             return (
               <div>
                 <ResponsiveContainer width="100%" height={520}>
                   <ScatterChart margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
                     <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis type="number" dataKey="index" name="Ramp token-spend index (quarterly sum)" />
-                    <YAxis type="number" dataKey="arr" name="Reported ARR" tickFormatter={v => '$' + (v / 1e9).toFixed(0) + 'B'} />
-                    <Tooltip formatter={(value, name) => name === 'arr' ? ['$' + (value / 1e9).toFixed(1) + 'B', 'ARR'] : [value, 'Index']} />
+                    <XAxis type="number" dataKey="index" name={xLabel} tickFormatter={v => Number(v).toFixed(0)} />
+                    <YAxis
+                      type="number"
+                      dataKey={yKey}
+                      name={yLabel}
+                      tickFormatter={v => isRevenue ? ('$' + Number(v).toFixed(1) + 'B') : ('$' + (v / 1e9).toFixed(0) + 'B')}
+                    />
+                    <Tooltip
+                      formatter={(value, name) => {
+                        if (name === 'arr' || name === 'Reported ARR') return ['$' + (Number(value) / 1e9).toFixed(1) + 'B', 'ARR'];
+                        if (name === 'revenue' || name === 'Quarterly revenue ($B)') return ['$' + Number(value).toFixed(3) + 'B', 'Quarterly revenue'];
+                        return [Number(value).toFixed(2), 'Index'];
+                      }}
+                      labelFormatter={() => ''}
+                    />
                     <Legend />
                     <Scatter name="Anthropic" data={points} fill="#e74c3c" />
+                    {trend.length === 2 && (
+                      <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" />
+                    )}
                   </ScatterChart>
                 </ResponsiveContainer>
                 <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
-                  X-axis is the quarterly sum of weekly Anthropic token spend index. Y-axis is hard-coded reported ARR. 2026-Q4 is partial (6 of 13 weeks, through Nov 15).
+                  {caption}
                 </p>
               </div>
             );

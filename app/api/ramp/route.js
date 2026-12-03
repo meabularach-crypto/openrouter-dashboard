@@ -29,6 +29,8 @@ export async function GET(req) {
     'ai-share-of-spend': { file: 'ai_share_of_spend.json', note: 'Monthly AI share of business spend excluding payroll (percent).' },
     'token-prices': { file: 'token_prices.json', note: 'Daily blended price per million tokens (Anthropic, OpenAI, blend).' },
     'anthropic-token-spend-quarterly': { file: 'anthropic_token_spend_quarterly.json', note: 'Quarterly sum of weekly Anthropic token spend index.' },
+    'anthropic-token-spend-trailing28': { file: 'anthropic_token_spend_trailing28.json', note: 'Trailing 28-day (4-week) sum of weekly Anthropic token spend index, by week ending date.' },
+    'anthropic-quarterly-revenue': { file: 'anthropic_quarterly_revenue.json', note: 'GAAP quarterly revenue from Anthropic 424B4 (Nov 19, 2026) and S-1/A (Nov 2, 2026), Quarterly Consolidated Statements of Operations. Fiscal quarters are calendar quarters. Figures in billions of USD.' },
   };
 
   const entry = map[dataset];
