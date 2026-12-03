@@ -19,30 +19,26 @@ export async function GET(req) {
   const url = new URL(req.url);
   const dataset = url.searchParams.get('dataset') || 'token-volume-share';
 
-  let data = null;
-  let note = '';
+  const map = {
+    'token-volume-share': { file: 'token_volume_share.json', note: 'Weekly token volume share by maker (percent).' },
+    'token-spend-share': { file: 'token_spend_share.json', note: 'Weekly token spend share by maker (percent).' },
+    'adoption': { file: 'adoption.json', note: 'Monthly AI adoption rate overall and by vendor (percent).' },
+    'spend-per-employee': { file: 'spend_per_employee.json', note: 'Monthly AI spend per employee (USD). Overall series.' },
+    'ai-share-of-spend': { file: 'ai_share_of_spend.json', note: 'Monthly AI share of business spend excluding payroll (percent).' },
+    'token-prices': { file: 'token_prices.json', note: 'Daily blended price per million tokens (Anthropic, OpenAI, blend).' },
+  };
 
-  if (dataset === 'token-volume-share') {
-    data = loadJson('token_volume_share.json');
-    note = 'Weekly token volume share by maker (percent). From Ramp AI Index.';
-  } else if (dataset === 'token-spend-share') {
-    data = loadJson('token_spend_share.json');
-    note = 'Weekly token spend share by maker (percent). From Ramp AI Index.';
-  } else if (dataset === 'adoption') {
-    data = loadJson('adoption.json');
-    note = 'Monthly AI adoption rate overall and by vendor (percent). From Ramp AI Index.';
-  } else if (dataset === 'spend-per-employee') {
-    data = loadJson('spend_per_employee.json');
-    note = 'Monthly AI spend per employee (USD). Overall series. From Ramp AI Index.';
-  } else {
+  const entry = map[dataset];
+  if (!entry) {
     return NextResponse.json({ error: 'Unknown dataset', dataset }, { status: 400 });
   }
 
+  const data = loadJson(entry.file);
   if (!data) {
     return NextResponse.json({
       dataset,
       status: 'missing',
-      note: 'Data file not found. Check that data/ramp/*.json are committed.',
+      note: `Data file ${entry.file} not found.`,
       series: [],
     }, { status: 500 });
   }
@@ -50,12 +46,12 @@ export async function GET(req) {
   return NextResponse.json({
     dataset,
     status: 'ok',
-    note,
+    note: entry.note,
     series: data,
     meta: {
       count: Array.isArray(data) ? data.length : 0,
       fetchedAt: new Date().toISOString(),
-      source: 'ramp-ai-index snapshot 2026-12-01',
+      source: 'ramp-ai-index',
     },
   });
 }
