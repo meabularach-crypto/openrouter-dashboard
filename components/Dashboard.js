@@ -154,6 +154,64 @@ function pairRevenueWithQuarterly(revenue, quarterly) {
   }).filter(Boolean);
 }
 
+function mergeDailySpend(volJson, priceJson, provider) {
+  const priceMap = Object.fromEntries(((priceJson && priceJson.daily) || []).map(p => [p.date, p]));
+  const arrMap = Object.fromEntries((ARR_POINTS[provider] || []).map(p => [p.date, p.arr]));
+  const merged = ((volJson && volJson.daily) || []).map(d => {
+    const avgInput = priceMap[d.date]?.avg_input ?? null;
+    const avgOutput = priceMap[d.date]?.avg_output ?? null;
+    const blended = (avgInput != null && avgOutput != null) ? avgInput * 0.75 + avgOutput * 0.25 : null;
+    const spend = (blended != null && d.tokens) ? (d.tokens / 1e6) * blended : null;
+    return { ...d, avg_input: avgInput, avg_output: avgOutput, blended_price: blended, spend, arr: arrMap[d.date] ?? null };
+  });
+  const spends = merged.map(d => d.spend || 0);
+  const t28 = []; let sum = 0; const q = [];
+  for (let i = 0; i < spends.length; i++) {
+    sum += spends[i]; q.push(spends[i]);
+    if (q.length > 28) sum -= q.shift();
+    t28.push(q.length === 28 ? sum / 28 : null);
+  }
+  merged.forEach((d, i) => { d.trailing28_spend = t28[i]; });
+  return merged;
+}
+
+function calendarQuarter(date) {
+  const y = date.slice(0, 4);
+  const m = Number(date.slice(5, 7));
+  return `${y}-Q${Math.floor((m - 1) / 3) + 1}`;
+}
+
+function sumSpendByQuarter(rows) {
+  const out = {};
+  for (const d of rows || []) {
+    if (!d || typeof d.date !== 'string' || d.spend == null || !Number.isFinite(Number(d.spend))) continue;
+    const q = calendarQuarter(d.date);
+    if (!out[q]) out[q] = { spend: 0, days: 0 };
+    out[q].spend += Number(d.spend);
+    out[q].days += 1;
+  }
+  return out;
+}
+
+function pairQuarterlyRevenue(revenue, rowsByProvider) {
+  const points = [];
+  for (const r of (revenue || []).filter(isRampRevenueRow)) {
+    for (const provider of Object.keys(rowsByProvider)) {
+      const q = (rowsByProvider[provider] || {})[r.quarter];
+      if (!q) continue;
+      points.push({
+        quarter: r.quarter,
+        provider,
+        spend: q.spend,
+        days: q.days,
+        revenue: Number(r.revenue_usd_b),
+        id: `${provider}:${r.quarter}`,
+      });
+    }
+  }
+  return points.sort((a, b) => a.quarter.localeCompare(b.quarter));
+}
+
 function formatCorrR(r) {
   if (r == null || !Number.isFinite(r)) return null;
   return r.toFixed(3);
@@ -468,6 +526,9 @@ export default function Dashboard() {
   const [rampShowExtremes, setRampShowExtremes] = useState(false);
   const [rampTokenMode, setRampTokenMode] = useState('share');
   const [rampCorrMode, setRampCorrMode] = useState('arr');
+  const [orCorrMode, setOrCorrMode] = useState('arr');
+  const [corrSpend, setCorrSpend] = useState({ anthropic: [], openai: [] });
+  const [corrRevenue, setCorrRevenue] = useState([]);
   const [rampTrailing28, setRampTrailing28] = useState([]);
   const [rampRevenue, setRampRevenue] = useState([]);
 
@@ -638,6 +699,22 @@ export default function Dashboard() {
             (json.models || []).forEach(m => { if (next[m] === undefined) next[m] = true; });
             return next;
           });
+        } else if (tab === 'corr') {
+          const [aVol, aPrice, oVol, oPrice, rev] = await Promise.all([
+            fetch('/api/data?provider=anthropic&days=since2025').then(r => r.json()),
+            fetch('/api/prices?provider=anthropic').then(r => r.json()),
+            fetch('/api/data?provider=openai&days=since2025').then(r => r.json()),
+            fetch('/api/prices?provider=openai').then(r => r.json()),
+            fetch('/api/ramp?dataset=anthropic-quarterly-revenue').then(r => r.json()),
+          ]);
+          if (cancelled) return;
+          const errs = [aVol.error, aPrice.error, oVol.error, oPrice.error, rev.error].filter(Boolean);
+          if (errs.length) throw new Error('Failed to load datasets: ' + errs.join('; '));
+          setCorrSpend({
+            anthropic: mergeDailySpend(aVol, aPrice, 'anthropic'),
+            openai: mergeDailySpend(oVol, oPrice, 'openai'),
+          });
+          setCorrRevenue(rev.series || []);
         } else if (tab === 'consolidated') {
           const [anthVol, anthPrice, oaiVol, oaiPrice] = await Promise.all([
             fetch(`/api/data?provider=anthropic&days=${days}`).then(r => r.json()),
@@ -741,13 +818,19 @@ export default function Dashboard() {
     color: active ? '#fff' : '#111', cursor: 'pointer', borderRadius: 6,
   });
 
-  const rawCorrPoints = (ARR_POINTS[provider] || []).map(p => {
-    const spend = nearestSpend(data, p.date);
-    return spend != null ? { date: p.date, spend, arr: p.arr, id: p.date } : null;
-  }).filter(Boolean);
+  const corrArrByProvider = Object.fromEntries(['anthropic', 'openai'].map(prov => [
+    prov,
+    (ARR_POINTS[prov] || []).map(p => {
+      const spend = nearestSpend(corrSpend[prov] || [], p.date);
+      return spend != null ? { date: p.date, provider: prov, spend, arr: p.arr, id: `${prov}:${p.date}` } : null;
+    }).filter(Boolean).filter(p => !hiddenPoints.has(p.id)),
+  ]));
 
-  const corrPoints = rawCorrPoints.filter(p => !hiddenPoints.has(p.id));
-  const trend = linearTrend(corrPoints);
+  const corrQuarterSpend = {
+    anthropic: sumSpendByQuarter(corrSpend.anthropic),
+  };
+  const corrRevenuePoints = pairQuarterlyRevenue(corrRevenue, corrQuarterSpend)
+    .filter(p => !hiddenPoints.has(p.id));
 
   const handlePointClick = (point) => {
     if (!point || !point.id) return;
@@ -760,7 +843,13 @@ export default function Dashboard() {
   };
 
   const handleDownload = () => {
-    if (tab === 'corr') downloadCSV(`correlation_${provider}.csv`, corrPoints);
+    if (tab === 'corr') {
+      if (orCorrMode === 'revenue') {
+        downloadCSV('correlation_quarterly_revenue.csv', corrRevenuePoints);
+      } else {
+        downloadCSV('correlation_arr.csv', [...corrArrByProvider.anthropic, ...corrArrByProvider.openai]);
+      }
+    }
     else if (tab === 'consolidated') downloadCSV(`consolidated_spend_${days}d.csv`, consolidatedData);
     else if (tab === 'models') downloadCSV(`model_mix_${provider}_${days}d.csv`, modelDaily);
     else if (tab === 'categories') downloadCSV(`categories_${days}d.csv`, categoryWeekly);
@@ -859,12 +948,15 @@ export default function Dashboard() {
 
       {!isRampTab(tab) && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+          {tab !== 'corr' && (
           <label>Provider:&nbsp;
             <select value={provider} onChange={e => setProvider(e.target.value)}>
               <option value="anthropic">Anthropic</option>
               <option value="openai">OpenAI</option>
             </select>
           </label>
+          )}
+          {tab !== 'corr' && (
           <label>Lookback:&nbsp;
             <select value={days} onChange={e => setDays(e.target.value)}>
               <option value={90}>90 days</option>
@@ -873,6 +965,21 @@ export default function Dashboard() {
               <option value="since2025">Since Jan 1 2025</option>
             </select>
           </label>
+          )}
+          {tab === 'corr' && (
+            <div style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden' }}>
+              <button
+                type="button"
+                onClick={() => setOrCorrMode('arr')}
+                style={{ padding: '6px 12px', border: 'none', cursor: 'pointer', background: orCorrMode === 'arr' ? '#111' : '#fff', color: orCorrMode === 'arr' ? '#fff' : '#111' }}
+              >ARR</button>
+              <button
+                type="button"
+                onClick={() => setOrCorrMode('revenue')}
+                style={{ padding: '6px 12px', border: 'none', cursor: 'pointer', background: orCorrMode === 'revenue' ? '#111' : '#fff', color: orCorrMode === 'revenue' ? '#fff' : '#111' }}
+              >Quarterly revenue</button>
+            </div>
+          )}
           {tab === 'models' && (
             <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <input type="checkbox" checked={showPercent} onChange={e => setShowPercent(e.target.checked)} />
@@ -1499,22 +1606,77 @@ export default function Dashboard() {
           </BarChart>
         </ResponsiveContainer>
       ) : tab === 'corr' ? (
-        <ResponsiveContainer width="100%" height={440}>
-          <ScatterChart margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis type="number" dataKey="spend" name="28-day trailing spend" tickFormatter={v => '$' + (v / 1e6).toFixed(1) + 'M'} />
-            <YAxis type="number" dataKey="arr" name="Reported ARR" tickFormatter={v => '$' + (v / 1e9).toFixed(0) + 'B'} />
-            <ZAxis range={[80, 80]} />
-            <Tooltip formatter={(value, name) => {
-              if (name === 'Reported ARR') return ['$' + (value / 1e9).toFixed(1) + 'B', name];
-              if (name === '28-day trailing spend') return ['$' + (value / 1e6).toFixed(1) + 'M', name];
-              return [value, name];
-            }} />
-            <Legend onClick={legendClick} formatter={legendFormatter} />
-            <Scatter name="ARR vs 28d spend" data={corrPoints} fill="#e74c3c" onClick={(e) => handlePointClick(e)} />
-            <Line data={trend} dataKey="trend" stroke="#8884d8" dot={false} legendType="none" strokeDasharray="5 5" />
-          </ScatterChart>
-        </ResponsiveContainer>
+        (() => {
+          const isRevenue = orCorrMode === 'revenue';
+          const anthPoints = isRevenue
+            ? corrRevenuePoints.filter(p => p.provider === 'anthropic')
+            : corrArrByProvider.anthropic;
+          const oaiPoints = isRevenue
+            ? corrRevenuePoints.filter(p => p.provider === 'openai')
+            : corrArrByProvider.openai;
+          const yKey = isRevenue ? 'revenue' : 'arr';
+          const xLabel = isRevenue ? 'Quarterly OpenRouter spend (sum of daily spend)' : '28-day trailing spend';
+          const yLabel = isRevenue ? 'Quarterly revenue ($B)' : 'Reported ARR';
+          const anthTrend = scatterTrend(anthPoints, 'spend', yKey, 'trend');
+          const oaiTrend = scatterTrend(oaiPoints, 'spend', yKey, 'trend');
+          const anthR = formatCorrR(pearsonR(anthPoints, 'spend', yKey));
+          const oaiR = formatCorrR(pearsonR(oaiPoints, 'spend', yKey));
+          const rText = [
+            anthPoints.length ? `Anthropic n = ${anthPoints.length}${anthR ? `, r = ${anthR}` : ''}` : null,
+            oaiPoints.length ? `OpenAI n = ${oaiPoints.length}${oaiR ? `, r = ${oaiR}` : ''}` : null,
+          ].filter(Boolean).join('. ');
+          const caption = isRevenue
+            ? `X-axis is the sum of daily estimated OpenRouter spend within each calendar quarter (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec). Y-axis is GAAP quarterly revenue, the same Anthropic figures used on the Ramp Anthropic Correlation tab (Form 424B4 filed Nov 19, 2026 and S-1/A filed Nov 2, 2026). No OpenAI quarterly revenue figures are in the dashboard, so revenue mode shows Anthropic only. 2026-Q4 is omitted because it has no reported revenue.${rText ? ` ${rText}.` : ''}`
+            : `X-axis is the trailing 28-day average daily estimated OpenRouter spend nearest each ARR date. Y-axis is hard-coded reported ARR.${rText ? ` ${rText}.` : ''}`;
+          if (!anthPoints.length && !oaiPoints.length) {
+            return <div style={{ padding: 20 }}>No matched points for this mode.</div>;
+          }
+          return (
+            <div>
+              <ResponsiveContainer width="100%" height={480}>
+                <ScatterChart margin={{ top: 10, right: 30, left: 10, bottom: 20 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis type="number" dataKey="spend" name={xLabel} tickFormatter={v => '$' + (v / 1e6).toFixed(1) + 'M'} />
+                  <YAxis
+                    type="number"
+                    dataKey={yKey}
+                    name={yLabel}
+                    tickFormatter={v => isRevenue ? ('$' + Number(v).toFixed(1) + 'B') : ('$' + (v / 1e9).toFixed(0) + 'B')}
+                  />
+                  <ZAxis range={[80, 80]} />
+                  <Tooltip
+                    cursor={{ strokeDasharray: '3 3' }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload || !payload.length) return null;
+                      const row = payload.map(p => p && p.payload).find(p => p && p.provider);
+                      if (!row) return null;
+                      const label = row.provider === 'openai' ? 'OpenAI' : 'Anthropic';
+                      return (
+                        <div style={{ background: '#fff', border: '1px solid #ccc', padding: '6px 10px', fontSize: 12 }}>
+                          <div>{label}{isRevenue ? ` ${row.quarter}` : ` ${row.date}`}</div>
+                          <div>{xLabel}: {'$' + (Number(row.spend) / 1e6).toFixed(2) + 'M'}</div>
+                          <div>{isRevenue ? `Quarterly revenue: $${Number(row.revenue).toFixed(3)}B` : `ARR: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Legend onClick={legendClick} formatter={legendFormatter} />
+                  <Scatter name="Anthropic" data={anthPoints} fill="#e74c3c" onClick={(e) => handlePointClick(e)} />
+                  {oaiPoints.length > 0 && (
+                    <Scatter name="OpenAI" data={oaiPoints} fill="#3498db" onClick={(e) => handlePointClick(e)} />
+                  )}
+                  {anthTrend.length === 2 && (
+                    <Scatter name="Anthropic trend" data={anthTrend} line={{ stroke: '#e74c3c', strokeDasharray: '4 4' }} lineType="joint" legendType="none" shape={() => null} fill="#e74c3c" />
+                  )}
+                  {oaiTrend.length === 2 && (
+                    <Scatter name="OpenAI trend" data={oaiTrend} line={{ stroke: '#3498db', strokeDasharray: '4 4' }} lineType="joint" legendType="none" shape={() => null} fill="#3498db" />
+                  )}
+                </ScatterChart>
+              </ResponsiveContainer>
+              <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>{caption}</p>
+            </div>
+          );
+        })()
       ) : tab === 'consolidated' ? (
         consolidatedData.length === 0 ? <div style={{ padding: 20 }}>No consolidated data</div> :
         <ResponsiveContainer width="100%" height={440}>
