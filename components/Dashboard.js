@@ -59,10 +59,24 @@ const RAMP_TAB_DATASETS = {
   'ramp-spend-per-employee': 'spend-per-employee',
   'ramp-token-spend': 'token-spend-share',
   'ramp-token-volume': 'token-volume-share',
-            'ramp-ai-share': 'ai-share-of-spend',
-            'ramp-token-prices': 'token-prices',
-            'ramp-corr': 'anthropic-token-spend-quarterly',
+  'ramp-ai-share': 'ai-share-of-spend',
+  'ramp-token-prices': 'token-prices',
+  'ramp-corr': 'anthropic-token-spend-quarterly',
 };
+
+function rampDatasetFor(tab, tokenMode = 'share') {
+  if (tab === 'ramp-token-spend') return tokenMode === 'index' ? 'token-spend-index' : 'token-spend-share';
+  if (tab === 'ramp-token-volume') return tokenMode === 'index' ? 'token-volume-index' : 'token-volume-share';
+  return RAMP_TAB_DATASETS[tab];
+}
+
+function isRampShareRow(row) {
+  return Boolean(row && typeof row.date === 'string' && row.maker != null && row.share != null && Number.isFinite(Number(row.share)));
+}
+
+function isRampIndexRow(row) {
+  return Boolean(row && typeof row.date === 'string' && row.maker != null && row.value != null && Number.isFinite(Number(row.value)));
+}
 
 const RAMP_MAKER_COLORS = {
   anthropic: PROVIDER_COLORS.anthropic,
@@ -137,6 +151,7 @@ function pivotRampRows(rows, keyField, valueField) {
   const keys = [];
   const seen = new Set();
   for (const row of rows || []) {
+    if (!row || typeof row.date !== 'string') continue;
     if (!byDate.has(row.date)) byDate.set(row.date, { date: row.date });
     const key = row[keyField];
     byDate.get(row.date)[key] = row[valueField];
@@ -163,6 +178,36 @@ function groupTinyMakers(wideRows, makers, threshold = 1) {
     const out = { date: r.date };
     keep.forEach(k => { out[k] = Number(r[k]) || 0; });
     if (rest.length) out.other = rest.reduce((sum, k) => sum + (Number(r[k]) || 0), 0);
+    return out;
+  });
+  return { rows, keys: rest.length ? [...keep, 'other'] : keep };
+}
+
+// For absolute index series, group makers whose peak share of the weekly
+// total stays under the threshold (same 1% rule as the share charts).
+// Missing weeks are left as gaps rather than zeros so lines do not dip to 0.
+function groupTinyMakersByPeakShare(wideRows, makers, threshold = 1) {
+  if (!wideRows.length) return { rows: wideRows, keys: makers };
+  const keep = [];
+  const rest = [];
+  for (const m of makers) {
+    const maxShare = Math.max(...wideRows.map(r => {
+      const total = makers.reduce((sum, k) => sum + (Number(r[k]) || 0), 0);
+      return total === 0 ? 0 : ((Number(r[m]) || 0) / total) * 100;
+    }));
+    if (maxShare >= threshold) keep.push(m);
+    else rest.push(m);
+  }
+  const last = wideRows[wideRows.length - 1];
+  keep.sort((a, b) => (Number(last[b]) || 0) - (Number(last[a]) || 0));
+  const rows = wideRows.map(r => {
+    const out = { date: r.date };
+    keep.forEach(k => {
+      if (r[k] != null) out[k] = Number(r[k]);
+    });
+    if (rest.length && rest.some(k => r[k] != null)) {
+      out.other = rest.reduce((sum, k) => sum + (Number(r[k]) || 0), 0);
+    }
     return out;
   });
   return { rows, keys: rest.length ? [...keep, 'other'] : keep };
@@ -340,6 +385,7 @@ export default function Dashboard() {
   const [rampMeta, setRampMeta] = useState(null);
   const [rampLogScale, setRampLogScale] = useState(false);
   const [rampShowExtremes, setRampShowExtremes] = useState(false);
+  const [rampTokenMode, setRampTokenMode] = useState('share');
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -358,7 +404,7 @@ export default function Dashboard() {
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`/api/ramp?dataset=${RAMP_TAB_DATASETS[tab]}`);
+        const res = await fetch(`/api/ramp?dataset=${rampDatasetFor(tab, rampTokenMode)}`);
         const json = await res.json();
         if (cancelled) return;
         if (json.error) throw new Error(json.error);
@@ -389,7 +435,7 @@ export default function Dashboard() {
     }
     loadRamp();
     return () => { cancelled = true; };
-  }, [tab]);
+  }, [tab, rampTokenMode]);
 
   useEffect(() => {
     if (RAMP_TAB_DATASETS[tab]) return undefined;
@@ -614,7 +660,14 @@ export default function Dashboard() {
     else if (tab === 'open-weight') downloadCSV(`open_weight_share_${days}.csv`, openWeightWeekly);
     else if (tab === 'providers') downloadCSV(`providers_${days}d.csv`, providerDaily);
     else if (tab === 'models-by-provider') downloadCSV(`model_mix_${modelByProvider}_${days}d.csv`, modelByProviderDaily);
-    else if (isRampTab(tab)) downloadCSV(`ramp_${RAMP_TAB_DATASETS[tab]}.csv`, filterRowsByLookback(rampData, days));
+    else if (isRampTab(tab)) {
+      const dataset = rampDatasetFor(tab, rampTokenMode);
+      const isTokenTab = tab === 'ramp-token-spend' || tab === 'ramp-token-volume';
+      const raw = isTokenTab
+        ? (rampData || []).filter(r => rampTokenMode === 'index' ? isRampIndexRow(r) : isRampShareRow(r))
+        : (rampData || []);
+      downloadCSV(`ramp_${dataset}.csv`, filterRowsByLookback(raw, days));
+    }
     else downloadCSV(`${tab}_${provider}_${days}d.csv`, data);
   };
 
@@ -677,8 +730,8 @@ export default function Dashboard() {
           <>
             <button style={tabStyle(tab === 'ramp-adoption')} onClick={() => setTab('ramp-adoption')}>AI Adoption</button>
             <button style={tabStyle(tab === 'ramp-spend-per-employee')} onClick={() => setTab('ramp-spend-per-employee')}>Spend per Employee</button>
-            <button style={tabStyle(tab === 'ramp-token-spend')} onClick={() => setTab('ramp-token-spend')}>Token Spend Share</button>
-            <button style={tabStyle(tab === 'ramp-token-volume')} onClick={() => setTab('ramp-token-volume')}>Token Volume Share</button>
+            <button style={tabStyle(tab === 'ramp-token-spend')} onClick={() => setTab('ramp-token-spend')}>Token Spend</button>
+            <button style={tabStyle(tab === 'ramp-token-volume')} onClick={() => setTab('ramp-token-volume')}>Token Volume</button>
             <button style={tabStyle(tab === 'ramp-ai-share')} onClick={() => setTab('ramp-ai-share')}>AI Share of Spend</button>
             <button style={tabStyle(tab === 'ramp-token-prices')} onClick={() => setTab('ramp-token-prices')}>Token Prices</button>
             <button style={tabStyle(tab === 'ramp-corr')} onClick={() => setTab('ramp-corr')}>Anthropic Correlation</button>
@@ -790,6 +843,20 @@ export default function Dashboard() {
                 Log scale
               </label>
             </>
+          )}
+          {(tab === 'ramp-token-spend' || tab === 'ramp-token-volume') && (
+            <div style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden' }}>
+              <button
+                type="button"
+                onClick={() => setRampTokenMode('share')}
+                style={{ padding: '6px 12px', border: 'none', cursor: 'pointer', background: rampTokenMode === 'share' ? '#111' : '#fff', color: rampTokenMode === 'share' ? '#fff' : '#111' }}
+              >Share (%)</button>
+              <button
+                type="button"
+                onClick={() => setRampTokenMode('index')}
+                style={{ padding: '6px 12px', border: 'none', cursor: 'pointer', background: rampTokenMode === 'index' ? '#111' : '#fff', color: rampTokenMode === 'index' ? '#fff' : '#111' }}
+              >Index</button>
+            </div>
           )}
         </div>
       )}
@@ -1084,46 +1151,101 @@ export default function Dashboard() {
             );
           }
 
-          const pivoted = pivotRampRows(rampData, 'maker', 'share');
-          const grouped = groupTinyMakers(pivoted.rows, pivoted.keys, 1);
+          const isIndex = (tab === 'ramp-token-spend' || tab === 'ramp-token-volume') && rampTokenMode === 'index';
+          const validRows = (rampData || []).filter(r => isIndex ? isRampIndexRow(r) : isRampShareRow(r));
+          if (!validRows.length) {
+            return <div style={{ padding: 20 }}>Loading…</div>;
+          }
+          const pivoted = pivotRampRows(validRows, 'maker', isIndex ? 'value' : 'share');
+          const grouped = isIndex
+            ? groupTinyMakersByPeakShare(pivoted.rows, pivoted.keys, 1)
+            : groupTinyMakers(pivoted.rows, pivoted.keys, 1);
           const rows = filterRowsByLookback(grouped.rows, days);
           const keys = grouped.keys;
+          const formatIndex = (value) => {
+            if (value == null || Number.isNaN(Number(value))) return '—';
+            const n = Number(value);
+            return n >= 100 ? n.toFixed(1) : n.toFixed(3);
+          };
           return (
             <div>
               <ResponsiveContainer width="100%" height={520}>
-                <AreaChart data={rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
-                  <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={[0, 100]} />
-                  <Tooltip formatter={(value, name) => [value != null ? Number(value).toFixed(1) + '%' : '—', RAMP_MAKER_LABELS[name] || name]} />
-                  <Legend
-                    onClick={legendClick}
-                    formatter={legendFormatter}
-                    wrapperStyle={{ cursor: 'pointer' }}
-                    payload={keys.map(m => ({
-                      value: RAMP_MAKER_LABELS[m] || m,
-                      dataKey: m,
-                      color: visible[m] === false ? '#aaa' : (RAMP_MAKER_COLORS[m] || '#888'),
-                      type: 'rect',
-                    }))}
-                  />
-                  {keys.map(m => (
-                    visible[m] !== false && (
-                      <Area
-                        key={m}
-                        type="monotone"
-                        dataKey={m}
-                        name={m}
-                        stackId="share"
-                        stroke={RAMP_MAKER_COLORS[m] || '#888'}
-                        fill={RAMP_MAKER_COLORS[m] || '#888'}
-                        fillOpacity={0.8}
-                      />
-                    )
-                  ))}
-                </AreaChart>
+                {isIndex ? (
+                  <ComposedChart data={rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                    <YAxis
+                      tickFormatter={v => (Number(v) >= 100 ? Number(v).toFixed(0) : Number(v).toFixed(1))}
+                      domain={['auto', 'auto']}
+                      label={{ value: 'Ramp index', angle: -90, position: 'insideLeft' }}
+                    />
+                    <Tooltip formatter={(value, name) => [formatIndex(value), RAMP_MAKER_LABELS[name] || name]} />
+                    <Legend
+                      onClick={legendClick}
+                      formatter={legendFormatter}
+                      wrapperStyle={{ cursor: 'pointer' }}
+                      payload={keys.map(m => ({
+                        value: RAMP_MAKER_LABELS[m] || m,
+                        dataKey: m,
+                        color: visible[m] === false ? '#aaa' : (RAMP_MAKER_COLORS[m] || '#888'),
+                        type: 'line',
+                      }))}
+                    />
+                    {keys.map(m => (
+                      visible[m] !== false && (
+                        <Line
+                          key={m}
+                          type="monotone"
+                          dataKey={m}
+                          name={m}
+                          stroke={RAMP_MAKER_COLORS[m] || '#888'}
+                          strokeWidth={m === 'anthropic' || m === 'openai' ? 2.2 : 1.5}
+                          dot={false}
+                          connectNulls
+                        />
+                      )
+                    ))}
+                  </ComposedChart>
+                ) : (
+                  <AreaChart data={rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                    <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={[0, 100]} />
+                    <Tooltip formatter={(value, name) => [value != null ? Number(value).toFixed(1) + '%' : '—', RAMP_MAKER_LABELS[name] || name]} />
+                    <Legend
+                      onClick={legendClick}
+                      formatter={legendFormatter}
+                      wrapperStyle={{ cursor: 'pointer' }}
+                      payload={keys.map(m => ({
+                        value: RAMP_MAKER_LABELS[m] || m,
+                        dataKey: m,
+                        color: visible[m] === false ? '#aaa' : (RAMP_MAKER_COLORS[m] || '#888'),
+                        type: 'rect',
+                      }))}
+                    />
+                    {keys.map(m => (
+                      visible[m] !== false && (
+                        <Area
+                          key={m}
+                          type="monotone"
+                          dataKey={m}
+                          name={m}
+                          stackId="share"
+                          stroke={RAMP_MAKER_COLORS[m] || '#888'}
+                          fill={RAMP_MAKER_COLORS[m] || '#888'}
+                          fillOpacity={0.8}
+                        />
+                      )
+                    ))}
+                  </AreaChart>
+                )}
               </ResponsiveContainer>
               {caption}
+              {isIndex && (
+                <p style={{ fontSize: 13, color: '#666', marginTop: 4 }}>
+                  The index is Ramp's relative index, not dollars or tokens. Makers whose peak share stays under 1% are grouped into Other, same as the share view.
+                </p>
+              )}
             </div>
           );
         })()}
@@ -1300,7 +1422,7 @@ export default function Dashboard() {
 
       <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
         {isRampTab(tab)
-          ? 'Click any legend item to turn that series on or off. The label stays in the legend and turns gray when hidden. Lookback is measured from the latest date in that Ramp dataset, not today. Token share charts group makers whose peak share stays under 1% into Other. Spend per employee can use a log scale; p99 and the top 1% are hidden by default because they dwarf the median.'
+          ? 'Click any legend item to turn that series on or off. The label stays in the legend and turns gray when hidden. Lookback is measured from the latest date in that Ramp dataset, not today. Token Spend and Token Volume default to percent share; use the Share (%) / Index toggle to see Ramp\'s relative index (not dollars or tokens). Makers whose peak share stays under 1% are grouped into Other. Spend per employee can use a log scale; p99 and the top 1% are hidden by default because they dwarf the median.'
           : 'Click any legend item to turn that series on or off. Inactive labels turn light gray; the data is fully removed so the axis rescales. On the Correlation tab, click any dot to remove it. Model Mix shows daily stacked bars of top models. Task Categories shows weekly stacked estimates by use-case (programming, finance, health, etc.) from OpenRouter’s sampled category data. Macro Categories rolls those into OpenRouter’s official Code / Data / Agent / General groups (plus unclassified remainder).'}
       </p>
     </div>

@@ -22,6 +22,8 @@ export async function GET(req) {
   const map = {
     'token-volume-share': { file: 'token_volume_share.json', note: 'Weekly token volume share by maker (percent).' },
     'token-spend-share': { file: 'token_spend_share.json', note: 'Weekly token spend share by maker (percent).' },
+    'token-volume-index': { file: 'token_volume_index.json', note: 'Weekly token volume index by maker (Ramp index, not dollars or tokens).' },
+    'token-spend-index': { file: 'token_spend_index.json', note: 'Weekly token spend index by maker (Ramp index, not dollars or tokens).' },
     'adoption': { file: 'adoption.json', note: 'Monthly AI adoption rate overall and by vendor (percent).' },
     'spend-per-employee': { file: 'spend_per_employee.json', note: 'Monthly AI spend per employee (USD). Overall series.' },
     'ai-share-of-spend': { file: 'ai_share_of_spend.json', note: 'Monthly AI share of business spend excluding payroll (percent).' },
