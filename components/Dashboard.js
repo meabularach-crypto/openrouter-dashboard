@@ -808,7 +808,9 @@ export default function Dashboard() {
     }
     load();
     return () => { cancelled = true; };
-  }, [provider, days, tab, categoryProvider, modelByProvider]);
+    // Correlation tab always fetches both providers on the fixed Since Jan 1 2025
+    // window, so changing the provider dropdown or lookback should not refetch.
+  }, [tab === 'corr' ? null : provider, tab === 'corr' ? null : days, tab, categoryProvider, modelByProvider]);
 
   if (error) return <div style={{ color: 'red', padding: 20 }}>Error: {error}</div>;
   if (loading) return <div style={{ padding: 20 }}>Loading…</div>;
@@ -845,9 +847,9 @@ export default function Dashboard() {
   const handleDownload = () => {
     if (tab === 'corr') {
       if (orCorrMode === 'revenue') {
-        downloadCSV('correlation_quarterly_revenue.csv', corrRevenuePoints);
+        downloadCSV('correlation_quarterly_revenue.csv', corrRevenuePoints.filter(p => p.provider === provider));
       } else {
-        downloadCSV('correlation_arr.csv', [...corrArrByProvider.anthropic, ...corrArrByProvider.openai]);
+        downloadCSV('correlation_arr.csv', corrArrByProvider[provider] || []);
       }
     }
     else if (tab === 'consolidated') downloadCSV(`consolidated_spend_${days}d.csv`, consolidatedData);
@@ -948,14 +950,12 @@ export default function Dashboard() {
 
       {!isRampTab(tab) && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-          {tab !== 'corr' && (
           <label>Provider:&nbsp;
             <select value={provider} onChange={e => setProvider(e.target.value)}>
               <option value="anthropic">Anthropic</option>
               <option value="openai">OpenAI</option>
             </select>
           </label>
-          )}
           {tab !== 'corr' && (
           <label>Lookback:&nbsp;
             <select value={days} onChange={e => setDays(e.target.value)}>
@@ -1608,27 +1608,30 @@ export default function Dashboard() {
       ) : tab === 'corr' ? (
         (() => {
           const isRevenue = orCorrMode === 'revenue';
-          const anthPoints = isRevenue
+          const color = provider === 'openai' ? '#3498db' : '#e74c3c';
+          const label = provider === 'openai' ? 'OpenAI' : 'Anthropic';
+          if (isRevenue && provider === 'openai') {
+            return (
+              <div style={{ padding: 20, fontSize: 14, color: '#333' }}>
+                OpenAI quarterly revenue is not in the dashboard, so there are no points to plot in Quarterly revenue mode. Switch the provider to Anthropic, or switch back to ARR mode to see OpenAI.
+              </div>
+            );
+          }
+          const points = isRevenue
             ? corrRevenuePoints.filter(p => p.provider === 'anthropic')
-            : corrArrByProvider.anthropic;
-          const oaiPoints = isRevenue
-            ? corrRevenuePoints.filter(p => p.provider === 'openai')
-            : corrArrByProvider.openai;
+            : (corrArrByProvider[provider] || []);
           const yKey = isRevenue ? 'revenue' : 'arr';
           const xLabel = isRevenue ? 'Quarterly OpenRouter spend (sum of daily spend)' : '28-day trailing spend';
           const yLabel = isRevenue ? 'Quarterly revenue ($B)' : 'Reported ARR';
-          const anthTrend = scatterTrend(anthPoints, 'spend', yKey, 'trend');
-          const oaiTrend = scatterTrend(oaiPoints, 'spend', yKey, 'trend');
-          const anthR = formatCorrR(pearsonR(anthPoints, 'spend', yKey));
-          const oaiR = formatCorrR(pearsonR(oaiPoints, 'spend', yKey));
-          const rText = [
-            anthPoints.length ? `Anthropic n = ${anthPoints.length}${anthR ? `, r = ${anthR}` : ''}` : null,
-            oaiPoints.length ? `OpenAI n = ${oaiPoints.length}${oaiR ? `, r = ${oaiR}` : ''}` : null,
-          ].filter(Boolean).join('. ');
+          // Use yKey as the trend output field so the line shares the YAxis dataKey
+          // (arr or revenue), matching the Ramp Anthropic Correlation chart.
+          const trend = scatterTrend(points, 'spend', yKey, yKey);
+          const rVal = formatCorrR(pearsonR(points, 'spend', yKey));
+          const rText = points.length ? `${label} n = ${points.length}${rVal ? `, r = ${rVal}` : ''}` : '';
           const caption = isRevenue
-            ? `X-axis is the sum of daily estimated OpenRouter spend within each calendar quarter (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec). Y-axis is GAAP quarterly revenue, the same Anthropic figures used on the Ramp Anthropic Correlation tab (Form 424B4 filed Nov 19, 2026 and S-1/A filed Nov 2, 2026). No OpenAI quarterly revenue figures are in the dashboard, so revenue mode shows Anthropic only. 2026-Q4 is omitted because it has no reported revenue.${rText ? ` ${rText}.` : ''}`
+            ? `X-axis is the sum of daily estimated OpenRouter spend within each calendar quarter (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec). Y-axis is GAAP quarterly revenue, the same Anthropic figures used on the Ramp Anthropic Correlation tab (Form 424B4 filed Nov 19, 2026 and S-1/A filed Nov 2, 2026). 2026-Q4 is omitted because it has no reported revenue.${rText ? ` ${rText}.` : ''}`
             : `X-axis is the trailing 28-day average daily estimated OpenRouter spend nearest each ARR date. Y-axis is hard-coded reported ARR.${rText ? ` ${rText}.` : ''}`;
-          if (!anthPoints.length && !oaiPoints.length) {
+          if (!points.length) {
             return <div style={{ padding: 20 }}>No matched points for this mode.</div>;
           }
           return (
@@ -1650,10 +1653,10 @@ export default function Dashboard() {
                       if (!active || !payload || !payload.length) return null;
                       const row = payload.map(p => p && p.payload).find(p => p && p.provider);
                       if (!row) return null;
-                      const label = row.provider === 'openai' ? 'OpenAI' : 'Anthropic';
+                      const pointLabel = row.provider === 'openai' ? 'OpenAI' : 'Anthropic';
                       return (
                         <div style={{ background: '#fff', border: '1px solid #ccc', padding: '6px 10px', fontSize: 12 }}>
-                          <div>{label}{isRevenue ? ` ${row.quarter}` : ` ${row.date}`}</div>
+                          <div>{pointLabel}{isRevenue ? ` ${row.quarter}` : ` ${row.date}`}</div>
                           <div>{xLabel}: {'$' + (Number(row.spend) / 1e6).toFixed(2) + 'M'}</div>
                           <div>{isRevenue ? `Quarterly revenue: $${Number(row.revenue).toFixed(3)}B` : `ARR: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
                         </div>
@@ -1661,15 +1664,9 @@ export default function Dashboard() {
                     }}
                   />
                   <Legend onClick={legendClick} formatter={legendFormatter} />
-                  <Scatter name="Anthropic" data={anthPoints} fill="#e74c3c" onClick={(e) => handlePointClick(e)} />
-                  {oaiPoints.length > 0 && (
-                    <Scatter name="OpenAI" data={oaiPoints} fill="#3498db" onClick={(e) => handlePointClick(e)} />
-                  )}
-                  {anthTrend.length === 2 && (
-                    <Scatter name="Anthropic trend" data={anthTrend} line={{ stroke: '#e74c3c', strokeDasharray: '4 4' }} lineType="joint" legendType="none" shape={() => null} fill="#e74c3c" />
-                  )}
-                  {oaiTrend.length === 2 && (
-                    <Scatter name="OpenAI trend" data={oaiTrend} line={{ stroke: '#3498db', strokeDasharray: '4 4' }} lineType="joint" legendType="none" shape={() => null} fill="#3498db" />
+                  <Scatter name={label} data={points} fill={color} onClick={(e) => handlePointClick(e)} />
+                  {trend.length === 2 && (
+                    <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" />
                   )}
                 </ScatterChart>
               </ResponsiveContainer>
