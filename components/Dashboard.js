@@ -3,8 +3,9 @@
 import { useEffect, useState } from 'react';
 import {
   ComposedChart, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-  ScatterChart, Scatter, ZAxis, BarChart, AreaChart, Area,
+  ScatterChart, Scatter, ZAxis, BarChart, AreaChart, Area, LabelList,
 } from 'recharts';
+import { projectQ4_2026, weeklyToDaily, linearFit } from './q4Projection';
 
 const ARR_POINTS = {
   anthropic: [
@@ -252,6 +253,101 @@ const RAMP_MAKER_LABELS = {
   typesafe: 'Typesafe',
   other: 'Other',
 };
+
+
+const Q4_FLAT_COLOR = '#f1c40f';
+const Q4_GROWTH_COLOR = '#2ecc71';
+
+function formatIsoDate(iso) {
+  if (!iso) return '—';
+  return new Date(iso + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+}
+
+// Hollow diamond for the flat-hold projected marker.
+function HollowDiamond(props) {
+  const { cx, cy } = props;
+  if (cx == null || cy == null) return null;
+  const r = 9;
+  return <path d={`M${cx},${cy - r}L${cx + r},${cy}L${cx},${cy + r}L${cx - r},${cy}Z`} fill="none" stroke={Q4_FLAT_COLOR} strokeWidth={2.5} />;
+}
+
+// Filled star for the trailing-2wk growth projected marker.
+function FilledStar(props) {
+  const { cx, cy } = props;
+  if (cx == null || cy == null) return null;
+  const outer = 10, inner = 4.2;
+  let d = '';
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? outer : inner;
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    d += `${i === 0 ? 'M' : 'L'}${(cx + r * Math.cos(a)).toFixed(2)},${(cy + r * Math.sin(a)).toFixed(2)}`;
+  }
+  return <path d={d + 'Z'} fill={Q4_GROWTH_COLOR} stroke="#0f172a" strokeWidth={1} />;
+}
+
+// Builds the two projected Q4 2026 markers on a quarterly-revenue scatter.
+// X = projected Q4 spend in the chart's X units, Y = revenue predicted by the
+// chart's own regression line at that X (so each marker sits on the trend line).
+function q4ProjectionMarkers(fit, flatX, growthX, xKey) {
+  if (!fit) return [];
+  const mk = (x, scenario, key) => (x != null && Number.isFinite(x)
+    ? { [xKey]: x, revenue: fit.intercept + fit.slope * x, provider: 'anthropic', quarter: `Q4 2026 (projected, ${scenario})`, projected: true, scenario: key, label: `Q4 2026 (projected): ${scenario}` }
+    : null);
+  return [mk(flatX, 'flat hold', 'flat'), mk(growthX, 'trailing-2wk growth', 'growth')].filter(Boolean);
+}
+
+// Single-line label for a projected marker (recharts would otherwise wrap the
+// text to the symbol width).
+function Q4MarkerLabel({ x, y, width, height, value, color, dx = 0, dy = 0 }) {
+  if (x == null || y == null || !value) return null;
+  const cx = Number(x) + Number(width || 0) / 2;
+  const cy = Number(y) + Number(height || 0) / 2;
+  return (
+    <text x={cx + dx} y={cy + dy} textAnchor="end" fill={color} fontSize={11} fontWeight={600}>{value}</text>
+  );
+}
+
+function trendFromFit(fit, xKey, yKey, xs) {
+  const vals = (xs || []).filter(x => Number.isFinite(x));
+  if (!fit || vals.length < 2) return [];
+  const minX = Math.min(...vals);
+  const maxX = Math.max(...vals);
+  return [
+    { [xKey]: minX, [yKey]: fit.intercept + fit.slope * minX },
+    { [xKey]: maxX, [yKey]: fit.intercept + fit.slope * maxX },
+  ];
+}
+
+function Q4ProjectionPanel({ proj, isDollar, sourceLabel, unitNote, extraNote }) {
+  if (!proj) return null;
+  const fmt = (v) => {
+    if (v == null || !Number.isFinite(Number(v))) return '—';
+    const n = Number(v);
+    if (isDollar) return '$' + (n / 1e6).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + 'M';
+    return n.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  };
+  const pct = proj.growth != null ? `${proj.growth >= 0 ? '+' : ''}${(proj.growth * 100).toFixed(1)}%` : '—';
+  return (
+    <div style={{ marginTop: 12, padding: '10px 14px', background: '#1e293b', border: '1px solid #334155', borderRadius: 8, color: '#e2e8f0', fontSize: 13 }}>
+      <div style={{ fontWeight: 600, marginBottom: 6 }}>
+        Projected Q4 2026 Anthropic spend <span style={{ fontWeight: 400, color: '#94a3b8' }}>· {sourceLabel}{unitNote ? ` · ${unitNote}` : ''}</span>
+      </div>
+      <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', fontSize: 15 }}>
+        <div><span style={{ color: Q4_FLAT_COLOR }}>◇</span> Flat hold: <b>{fmt(proj.flatTotal)}</b></div>
+        <div><span style={{ color: Q4_GROWTH_COLOR }}>★</span> Trailing-2wk growth: <b>{fmt(proj.growthTotal)}</b></div>
+      </div>
+      <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 6, color: '#cbd5e1', fontSize: 12 }}>
+        <span>QTD (Oct 1 – {formatIsoDate(proj.latestDate)}): <b>{fmt(proj.qtd)}</b></span>
+        <span>{proj.daysRemaining} days remaining in Q4 after latest data</span>
+        <span>Trailing-14-day YoY growth: {pct}</span>
+        <span>Latest daily: {isDollar ? '$' + Math.round(proj.lastDaily).toLocaleString() : fmt(proj.lastDaily)}</span>
+      </div>
+      <div style={{ marginTop: 6, color: '#94a3b8', fontSize: 11, lineHeight: 1.4 }}>
+        Flat hold carries the latest daily value through Dec 31. Trailing-2wk growth: g = last 14 days vs the same 14 dates a year earlier; each remaining day = that date's value one year earlier × (1 + g). Totals = QTD + projected remainder. Recomputed from the loaded data on every load.{extraNote ? ` ${extraNote}` : ''}
+      </div>
+    </div>
+  );
+}
 
 const COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6', '#1abc9c', '#e67e22', '#34495e'];
 
@@ -531,6 +627,7 @@ export default function Dashboard() {
   const [corrRevenue, setCorrRevenue] = useState([]);
   const [rampTrailing28, setRampTrailing28] = useState([]);
   const [rampRevenue, setRampRevenue] = useState([]);
+  const [rampWeeklyAnthropic, setRampWeeklyAnthropic] = useState([]);
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -557,17 +654,20 @@ export default function Dashboard() {
           return json;
         };
         if (tab === 'ramp-corr') {
-          const [idxRes, trailRes, revRes] = await Promise.all([
+          const [idxRes, trailRes, revRes, weeklyRes] = await Promise.all([
             fetch('/api/ramp?dataset=anthropic-token-spend-quarterly'),
             fetch('/api/ramp?dataset=anthropic-token-spend-trailing28'),
             fetch('/api/ramp?dataset=anthropic-quarterly-revenue'),
+            fetch('/api/ramp?dataset=token-spend-index'),
           ]);
-          const [idxJson, trailJson, revJson] = await Promise.all([
+          const [idxJson, trailJson, revJson, weeklyJson] = await Promise.all([
             idxRes.json().then(check),
             trailRes.json().then(check),
             revRes.json().then(check),
+            weeklyRes.json().then(check),
           ]);
           if (cancelled) return;
+          setRampWeeklyAnthropic((weeklyJson.series || []).filter(r => isRampIndexRow(r) && r.maker === 'anthropic'));
           setRampData(idxJson.series || []);
           setRampTrailing28(trailJson.series || []);
           setRampRevenue(revJson.series || []);
@@ -1321,7 +1421,19 @@ export default function Dashboard() {
             }
             const yKey = isRevenue ? 'revenue' : 'arr';
             const rVal = formatCorrR(pearsonR(points, 'index', yKey));
-            const trend = scatterTrend(points, 'index', yKey, yKey);
+            // Q4 2026 projection from Ramp's weekly Anthropic token-spend index,
+            // spread evenly to days (weekly / 7 over the week's 7 days).
+            const rampProj = projectQ4_2026(weeklyToDaily(rampWeeklyAnthropic));
+            // The quarterly chart X sums 13 whole weekly values per quarter (91
+            // days), so scale the 92-day Q4 daily total by 91/92 to match.
+            const rampQScale = rampProj ? 91 / rampProj.quarterDays : 1;
+            const rampFit = isRevenue ? linearFit(points, 'index', 'revenue') : null;
+            const rampMarkers = isRevenue && rampProj
+              ? q4ProjectionMarkers(rampFit, rampProj.flatTotal * rampQScale, rampProj.growthTotal != null ? rampProj.growthTotal * rampQScale : null, 'index')
+              : [];
+            const trend = isRevenue && rampFit
+              ? trendFromFit(rampFit, 'index', yKey, [...points.map(p => p.index), ...rampMarkers.map(m => m.index)])
+              : scatterTrend(points, 'index', yKey, yKey);
             const xLabel = isRevenue
               ? 'Ramp token-spend index (quarterly sum)'
               : 'Trailing 28-day (4-week) Ramp index';
@@ -1343,9 +1455,9 @@ export default function Dashboard() {
                       tickFormatter={v => isRevenue ? ('$' + Number(v).toFixed(1) + 'B') : ('$' + (v / 1e9).toFixed(0) + 'B')}
                     />
                     <Tooltip
-                      formatter={(value, name) => {
+                      formatter={(value, name, item) => {
                         if (name === 'arr' || name === 'Reported ARR') return ['$' + (Number(value) / 1e9).toFixed(1) + 'B', 'ARR'];
-                        if (name === 'revenue' || name === 'Quarterly revenue ($B)') return ['$' + Number(value).toFixed(3) + 'B', 'Quarterly revenue'];
+                        if (name === 'revenue' || name === 'Quarterly revenue ($B)') return ['$' + Number(value).toFixed(3) + 'B', item && item.payload && item.payload.projected ? 'Implied revenue (trend line, projected)' : 'Quarterly revenue'];
                         return [Number(value).toFixed(2), 'Index'];
                       }}
                       labelFormatter={() => ''}
@@ -1355,11 +1467,32 @@ export default function Dashboard() {
                     {trend.length === 2 && (
                       <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" />
                     )}
+                    {rampMarkers.filter(m => m.scenario === 'flat').length > 0 && (
+                      <Scatter name="Q4 2026 (projected): flat hold" data={rampMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond}>
+                        <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_FLAT_COLOR} dx={-14} dy={-12} />} />
+                      </Scatter>
+                    )}
+                    {rampMarkers.filter(m => m.scenario === 'growth').length > 0 && (
+                      <Scatter name="Q4 2026 (projected): trailing-2wk growth" data={rampMarkers.filter(m => m.scenario === 'growth')} fill={Q4_GROWTH_COLOR} legendType="star" shape={FilledStar}>
+                        <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_GROWTH_COLOR} dx={10} dy={24} />} />
+                      </Scatter>
+                    )}
                   </ScatterChart>
                 </ResponsiveContainer>
                 <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
                   {caption}
                 </p>
+                {isRevenue && rampMarkers.length > 0 && (
+                  <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                    Q4 2026 (projected) markers: X = projected Q4 index total × 91/92 to match the 13 weekly values summed in each historical quarter; Y = revenue implied by the trend line at that X ({rampMarkers.map(m => `${m.scenario === 'flat' ? 'flat hold' : 'trailing-2wk growth'}: index ${m.index.toFixed(1)} → $${m.revenue.toFixed(2)}B`).join('; ')}). Not reported revenue.
+                  </p>
+                )}
+                <Q4ProjectionPanel
+                  proj={rampProj}
+                  isDollar={false}
+                  sourceLabel={`Ramp weekly token-spend index spread to days, data through week ending ${rampProj ? formatIsoDate(rampProj.latestDate) : '—'}`}
+                  unitNote="Ramp index units, not dollars"
+                />
               </div>
             );
           }
@@ -1623,9 +1756,19 @@ export default function Dashboard() {
           const yKey = isRevenue ? 'revenue' : 'arr';
           const xLabel = isRevenue ? 'Quarterly OpenRouter spend (sum of daily spend)' : '28-day trailing spend';
           const yLabel = isRevenue ? 'Quarterly revenue ($B)' : 'Reported ARR';
+          // Q4 2026 projection from Anthropic's daily estimated OpenRouter spend.
+          const orProj = provider === 'anthropic'
+            ? projectQ4_2026((corrSpend.anthropic || []).map(d => ({ date: d.date, value: d.spend })))
+            : null;
+          const orFit = isRevenue ? linearFit(points, 'spend', 'revenue') : null;
+          const orMarkers = isRevenue && orProj
+            ? q4ProjectionMarkers(orFit, orProj.flatTotal, orProj.growthTotal, 'spend')
+            : [];
           // Use yKey as the trend output field so the line shares the YAxis dataKey
           // (arr or revenue), matching the Ramp Anthropic Correlation chart.
-          const trend = scatterTrend(points, 'spend', yKey, yKey);
+          const trend = isRevenue && orFit
+            ? trendFromFit(orFit, 'spend', yKey, [...points.map(p => p.spend), ...orMarkers.map(m => m.spend)])
+            : scatterTrend(points, 'spend', yKey, yKey);
           const rVal = formatCorrR(pearsonR(points, 'spend', yKey));
           const rText = points.length ? `${label} n = ${points.length}${rVal ? `, r = ${rVal}` : ''}` : '';
           const caption = isRevenue
@@ -1658,7 +1801,7 @@ export default function Dashboard() {
                         <div style={{ background: '#fff', border: '1px solid #ccc', padding: '6px 10px', fontSize: 12 }}>
                           <div>{pointLabel}{isRevenue ? ` ${row.quarter}` : ` ${row.date}`}</div>
                           <div>{xLabel}: {'$' + (Number(row.spend) / 1e6).toFixed(2) + 'M'}</div>
-                          <div>{isRevenue ? `Quarterly revenue: $${Number(row.revenue).toFixed(3)}B` : `ARR: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
+                          <div>{isRevenue ? `${row.projected ? 'Implied revenue (trend line)' : 'Quarterly revenue'}: $${Number(row.revenue).toFixed(3)}B` : `ARR: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
                         </div>
                       );
                     }}
@@ -1668,9 +1811,31 @@ export default function Dashboard() {
                   {trend.length === 2 && (
                     <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" />
                   )}
+                  {orMarkers.filter(m => m.scenario === 'flat').length > 0 && (
+                    <Scatter name="Q4 2026 (projected): flat hold" data={orMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond}>
+                      <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_FLAT_COLOR} dx={-14} dy={-12} />} />
+                    </Scatter>
+                  )}
+                  {orMarkers.filter(m => m.scenario === 'growth').length > 0 && (
+                    <Scatter name="Q4 2026 (projected): trailing-2wk growth" data={orMarkers.filter(m => m.scenario === 'growth')} fill={Q4_GROWTH_COLOR} legendType="star" shape={FilledStar}>
+                      <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_GROWTH_COLOR} dx={10} dy={24} />} />
+                    </Scatter>
+                  )}
                 </ScatterChart>
               </ResponsiveContainer>
               <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>{caption}</p>
+              {isRevenue && orMarkers.length > 0 && (
+                <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                  Q4 2026 (projected) markers: X = projected Q4 spend; Y = revenue implied by the trend line at that X ({orMarkers.map(m => `${m.scenario === 'flat' ? 'flat hold' : 'trailing-2wk growth'}: $${(m.spend / 1e6).toFixed(1)}M → $${m.revenue.toFixed(2)}B`).join('; ')}). Not reported revenue.
+                </p>
+              )}
+              {provider === 'anthropic' && (
+                <Q4ProjectionPanel
+                  proj={orProj}
+                  isDollar
+                  sourceLabel="estimated OpenRouter spend"
+                />
+              )}
             </div>
           );
         })()
