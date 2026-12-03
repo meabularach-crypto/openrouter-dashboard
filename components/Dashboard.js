@@ -61,6 +61,7 @@ const RAMP_TAB_DATASETS = {
   'ramp-token-volume': 'token-volume-share',
             'ramp-ai-share': 'ai-share-of-spend',
             'ramp-token-prices': 'token-prices',
+            'ramp-corr': 'anthropic-token-spend-quarterly',
 };
 
 const RAMP_MAKER_COLORS = {
@@ -678,6 +679,7 @@ export default function Dashboard() {
             <button style={tabStyle(tab === 'ramp-token-volume')} onClick={() => setTab('ramp-token-volume')}>Token Volume Share</button>
             <button style={tabStyle(tab === 'ramp-ai-share')} onClick={() => setTab('ramp-ai-share')}>AI Share of Spend</button>
             <button style={tabStyle(tab === 'ramp-token-prices')} onClick={() => setTab('ramp-token-prices')}>Token Prices</button>
+            <button style={tabStyle(tab === 'ramp-corr')} onClick={() => setTab('ramp-corr')}>Anthropic Correlation</button>
           </>
         )}
         <button onClick={handleDownload} style={{ marginLeft: 'auto', padding: '8px 16px', background: '#2563eb', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
@@ -989,6 +991,42 @@ export default function Dashboard() {
                   </ComposedChart>
                 </ResponsiveContainer>
                 {caption}
+              </div>
+            );
+          }
+
+          if (tab === 'ramp-corr') {
+            // Pair quarterly Ramp token-spend index with Anthropic ARR points
+            const quarterly = rampData || [];
+            const arrPoints = ARR_POINTS.anthropic || [];
+            const points = quarterly.map(q => {
+              // Map quarter to a representative ARR point near the end of the quarter
+              const year = q.quarter.slice(0, 4);
+              const qNum = q.quarter.slice(-1);
+              const endMonth = qNum === '1' ? '03' : qNum === '2' ? '06' : qNum === '3' ? '09' : '12';
+              const target = `${year}-${endMonth}-15`;
+              const nearest = arrPoints.reduce((best, p) => {
+                const diff = Math.abs(new Date(p.date) - new Date(target));
+                return (!best || diff < best.diff) ? { ...p, diff } : best;
+              }, null);
+              return nearest ? { quarter: q.quarter, index: q.index, arr: nearest.arr, date: nearest.date } : null;
+            }).filter(Boolean);
+
+            return (
+              <div>
+                <ResponsiveContainer width="100%" height={520}>
+                  <ScatterChart margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis type="number" dataKey="index" name="Ramp token-spend index (quarterly sum)" />
+                    <YAxis type="number" dataKey="arr" name="Reported ARR" tickFormatter={v => '$' + (v / 1e9).toFixed(0) + 'B'} />
+                    <Tooltip formatter={(value, name) => name === 'arr' ? ['$' + (value / 1e9).toFixed(1) + 'B', 'ARR'] : [value, 'Index']} />
+                    <Legend />
+                    <Scatter name="Anthropic" data={points} fill="#e74c3c" />
+                  </ScatterChart>
+                </ResponsiveContainer>
+                <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
+                  Temporary: x-axis is the sum of weekly token-spend share for Anthropic (proxy until absolute index lands). Y-axis is hard-coded reported ARR. Data through week ending 2026-11-15.
+                </p>
               </div>
             );
           }
