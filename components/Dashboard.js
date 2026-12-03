@@ -100,6 +100,8 @@ const RAMP_MAKER_LABELS = {
   other: 'Other',
 };
 
+const COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6', '#1abc9c', '#e67e22', '#34495e'];
+
 const ADOPTION_COLORS = {
   all: '#2563eb',
   Anthropic: PROVIDER_COLORS.anthropic,
@@ -1006,7 +1008,10 @@ export default function Dashboard() {
               const endMonth = qNum === '1' ? '03' : qNum === '2' ? '06' : qNum === '3' ? '09' : '12';
               const target = `${year}-${endMonth}-15`;
               const nearest = arrPoints.reduce((best, p) => {
-                const diff = Math.abs(new Date(p.date) - new Date(target));
+                const d1 = new Date(p.date);
+                const d2 = new Date(target);
+                if (isNaN(d1) || isNaN(d2)) return best;
+                const diff = Math.abs(d1 - d2);
                 return (!best || diff < best.diff) ? { ...p, diff } : best;
               }, null);
               return nearest ? { quarter: q.quarter, index: q.index, arr: nearest.arr, date: nearest.date } : null;
