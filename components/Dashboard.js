@@ -59,6 +59,8 @@ const RAMP_TAB_DATASETS = {
   'ramp-spend-per-employee': 'spend-per-employee',
   'ramp-token-spend': 'token-spend-share',
   'ramp-token-volume': 'token-volume-share',
+            'ramp-ai-share': 'ai-share-of-spend',
+            'ramp-token-prices': 'token-prices',
 };
 
 const RAMP_MAKER_COLORS = {
@@ -674,6 +676,8 @@ export default function Dashboard() {
             <button style={tabStyle(tab === 'ramp-spend-per-employee')} onClick={() => setTab('ramp-spend-per-employee')}>Spend per Employee</button>
             <button style={tabStyle(tab === 'ramp-token-spend')} onClick={() => setTab('ramp-token-spend')}>Token Spend Share</button>
             <button style={tabStyle(tab === 'ramp-token-volume')} onClick={() => setTab('ramp-token-volume')}>Token Volume Share</button>
+            <button style={tabStyle(tab === 'ramp-ai-share')} onClick={() => setTab('ramp-ai-share')}>AI Share of Spend</button>
+            <button style={tabStyle(tab === 'ramp-token-prices')} onClick={() => setTab('ramp-token-prices')}>Token Prices</button>
           </>
         )}
         <button onClick={handleDownload} style={{ marginLeft: 'auto', padding: '8px 16px', background: '#2563eb', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
@@ -981,6 +985,46 @@ export default function Dashboard() {
                           connectNulls
                         />
                       )
+                    ))}
+                  </ComposedChart>
+                </ResponsiveContainer>
+                {caption}
+              </div>
+            );
+          }
+
+          if (tab === 'ramp-ai-share') {
+            const rows = filterRowsByLookback([...rampData].sort((a, b) => a.date.localeCompare(b.date)), days);
+            return (
+              <div>
+                <ResponsiveContainer width="100%" height={520}>
+                  <ComposedChart data={rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                    <YAxis tickFormatter={v => (Number(v) || 0).toFixed(1) + '%'} />
+                    <Tooltip formatter={(value) => value != null ? Number(value).toFixed(2) + '%' : '—'} />
+                    <Line type="monotone" dataKey="share" stroke="#2563eb" name="AI share of spend" strokeWidth={2} dot={false} />
+                  </ComposedChart>
+                </ResponsiveContainer>
+                {caption}
+              </div>
+            );
+          }
+
+          if (tab === 'ramp-token-prices') {
+            const { rows: allRows, keys } = pivotRampRows(rampData, 'maker', 'price');
+            const rows = filterRowsByLookback(allRows, days);
+            return (
+              <div>
+                <ResponsiveContainer width="100%" height={520}>
+                  <ComposedChart data={rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                    <YAxis tickFormatter={v => '$' + (Number(v) || 0).toFixed(2)} />
+                    <Tooltip formatter={(value, name) => [value != null ? '$' + Number(value).toFixed(3) : '—', name]} />
+                    <Legend />
+                    {keys.map((k, i) => (
+                      <Line key={k} type="monotone" dataKey={k} stroke={COLORS[i % COLORS.length]} name={k} dot={false} strokeWidth={2} />
                     ))}
                   </ComposedChart>
                 </ResponsiveContainer>
