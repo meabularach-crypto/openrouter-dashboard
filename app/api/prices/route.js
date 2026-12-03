@@ -1,8 +1,4 @@
 import { NextResponse } from 'next/server';
-import { readFileSync, existsSync } from 'fs';
-import { join } from 'path';
-
-const PRICE_URL = 'https://www.aipricing.guru/api/price-history.json';
 
 // Last-resort static approximations if both Ramp and Guru are missing a date.
 const HISTORICAL = {
@@ -22,50 +18,54 @@ function median(arr) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-// Load Ramp's daily blended token prices (single $/M per maker per day).
-// Structure: array of { date, maker, price } or { date, anthropic, openai, ... }.
-function loadRampPrices() {
-  const candidates = [
-    join(process.cwd(), 'data', 'ramp', 'token_prices.json'),
-    join(process.cwd(), 'public', 'data', 'ramp', 'token_prices.json'),
-  ];
-  for (const p of candidates) {
-    try {
-      if (!existsSync(p)) continue;
-      const raw = JSON.parse(readFileSync(p, 'utf8'));
-      const byDate = {};
-      const rows = Array.isArray(raw) ? raw : (raw.series || raw.data || raw.prices || []);
-      for (const row of rows) {
-        const date = (row.date || '').slice(0, 10);
-        if (!date) continue;
-        if (!byDate[date]) byDate[date] = {};
-        // Handle { date, maker, price } shape
-        if (row.maker && row.price != null) {
-          byDate[date][String(row.maker).toLowerCase()] = Number(row.price);
-        }
-        // Handle { date, anthropic, openai, ... } shape
-        for (const [k, v] of Object.entries(row)) {
-          if (k === 'date') continue;
-          const n = Number(v);
-          if (!isNaN(n) && n > 0) byDate[date][k.toLowerCase()] = n;
-        }
+// Load Ramp's daily blended token prices via the /api/ramp route (HTTP),
+// which is the one parser that knows the file's structure. Avoids the
+// Vercel filesystem bundling issue with loose JSON data files.
+async function loadRampPrices() {
+  try {
+    const base = process.env.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL}`
+      : 'http://localhost:3000';
+    const res = await fetch(`${base}/api/ramp?dataset=token-prices`, {
+      next: { revalidate: 3600 },
+    });
+    if (!res.ok) return {};
+    const json = await res.json();
+    const rows = Array.isArray(json.series) ? json.series : [];
+    const byDate = {};
+    for (const row of rows) {
+      const date = (row.date || '').slice(0, 10);
+      if (!date) continue;
+      if (!byDate[date]) byDate[date] = {};
+      // Handle { date, maker, price } shape
+      if (row.maker && row.price != null) {
+        byDate[date][String(row.maker).toLowerCase()] = Number(row.price);
       }
-      if (Object.keys(byDate).length) return byDate;
-    } catch (_) { /* try next candidate */ }
+      // Handle { date, anthropic, openai, ... } shape
+      for (const [k, v] of Object.entries(row)) {
+        if (k === 'date') continue;
+        const n = Number(v);
+        if (!isNaN(n) && n > 0) byDate[date][k.toLowerCase()] = n;
+      }
+    }
+    return byDate;
+  } catch (_) {
+    return {};
   }
-  return {};
 }
 
 export async function GET(req) {
   const url = new URL(req.url);
   const provider = (url.searchParams.get('provider') || 'anthropic').toLowerCase();
 
-  const rampByDate = loadRampPrices();
+  const rampByDate = await loadRampPrices();
 
   // Fetch Guru as a fallback for dates Ramp doesn't cover.
   let guruByDate = {};
   try {
-    const res = await fetch(PRICE_URL, { next: { revalidate: 3600 } });
+    const res = await fetch('https://www.aipricing.guru/api/price-history.json', {
+      next: { revalidate: 3600 },
+    });
     if (res.ok) {
       const data = await res.json();
       const snaps = data.snapshots || [];
@@ -75,7 +75,9 @@ export async function GET(req) {
         if (!models.length) continue;
 
         const preferredIds = PREFERRED[provider] || [];
-        const preferred = models.filter(m => preferredIds.some(p => (m.id || '').includes(p) || (m.name || '').toLowerCase().includes(p)));
+        const preferred = models.filter(m =>
+          preferredIds.some(p => (m.id || '').includes(p) || (m.name || '').toLowerCase().includes(p))
+        );
         const useModels = preferred.length >= 2 ? preferred : models;
 
         const inputs = useModels.map(m => m.inputPerM).filter(n => n != null && n > 0);
@@ -140,7 +142,7 @@ export async function GET(req) {
     daily: series,
     meta: {
       provider,
-      source: 'Ramp blended prices (primary, full range) + AI Pricing Guru (fallback) + static last-resort fill)',
+      source: 'Ramp blended prices (primary, full range via /api/ramp) + AI Pricing Guru (fallback) + static last-resort fill)',
       rampDatesLoaded: Object.keys(rampByDate).length,
       guruDatesLoaded: Object.keys(guruByDate).length,
       historicalFilled: !!HISTORICAL[provider],
