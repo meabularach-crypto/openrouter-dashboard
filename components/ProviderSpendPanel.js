@@ -24,7 +24,7 @@ const BUCKET_COLORS = {
 };
 const SERIES_COLORS = [
   '#9b59b6', '#3498db', '#f39c12', '#2ecc71', '#e74c3c',
-  '#1abc9c', '#e67e22', '#d35400', '#95a5a6',
+  '#1abc9c', '#e84393', '#d35400', '#95a5a6',
 ];
 
 const axisTick = { fill: '#cbd5e1', fontSize: 12 };
@@ -118,8 +118,10 @@ export default function ProviderSpendPanel({ data, group }) {
         {' '}Coverage: {cov.maker_models_in_top50 ?? 0} of the top {data.meta?.top_n} models by tokens in this window are {maker} models, {cov.maker_models_with_endpoints ?? 0} had endpoint data
         {covPct != null ? ` (${covPct}% of those models' tokens)` : ''}.
         {(cov.excluded || []).length > 0 && ` Excluded: ${cov.excluded.map(x => x.rankings_slug).join(', ')}.`}
-        {zeroBuckets.length > 0 && ` ${zeroBuckets.join(', ')} serve none of the covered ${maker} models in the endpoints API, so their lines are zero.`}
-      </p>
+        {zeroBuckets.length > 0 && ` In the most recent 7 days, ${zeroBuckets.join(', ')} have zero estimated spend: the endpoints API lists them for none of the covered ${maker} models with tokens in that week.`}
+        {' '}The top-50 set is picked over the whole lookback window, so early days on long lookbacks can be near zero when the models used then are no longer in the top 50.
+        {' '}Lines for providers that serve the same models at the same price overlap.</p>
+
     </div>
   );
 }
