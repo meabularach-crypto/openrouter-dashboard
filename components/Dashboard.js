@@ -6,6 +6,7 @@ import {
   ScatterChart, Scatter, ZAxis, BarChart, AreaChart, Area, LabelList,
 } from 'recharts';
 import { projectQ4_2026, weeklyToDaily, linearFit } from './q4Projection';
+import DatabricksPanel, { DBX_TABS, DBX_LOOKBACKS, isDbxTab, dbxBuildView, dbxCsvRows } from './DatabricksPanel';
 
 const ARR_POINTS = {
   anthropic: [
@@ -678,6 +679,12 @@ export default function Dashboard() {
   const [rampRevenue, setRampRevenue] = useState([]);
   const [rampWeeklyAnthropic, setRampWeeklyAnthropic] = useState([]);
   const [crossOrDaily, setCrossOrDaily] = useState({ anthropic: [], openai: [] });
+  // Databricks master tab. Own provider/lookback state so the shared Ramp/OpenRouter `days`
+  // options (90/180/365/since 2025) are untouched; lookback here is in weeks.
+  const [dbxData, setDbxData] = useState(null);
+  const [dbxProvider, setDbxProvider] = useState('all');
+  const [dbxLookback, setDbxLookback] = useState(12);
+  const [dbxOssMetric, setDbxOssMetric] = useState('token');
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -781,6 +788,33 @@ export default function Dashboard() {
   }, [tab, rampTokenMode]);
 
   useEffect(() => {
+    if (!isDbxTab(tab) || dbxData) return undefined;
+    let cancelled = false;
+    async function loadDbx() {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/databricks');
+        const json = await res.json();
+        if (json.error) throw new Error(json.error);
+        if (json.status !== 'ok') throw new Error(json.note || 'Failed to load Databricks data');
+        if (!cancelled) setDbxData(json);
+      } catch (e) {
+        if (!cancelled) setError(e.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadDbx();
+    return () => { cancelled = true; };
+  }, [tab, dbxData]);
+
+  useEffect(() => {
+    if (isDbxTab(tab)) {
+      // Databricks tabs load via their own effect; don't run the OpenRouter loader for them.
+      if (dbxData) setLoading(false);
+      return undefined;
+    }
     if (RAMP_TAB_DATASETS[tab]) return undefined;
     let cancelled = false;
     async function load() {
@@ -1019,7 +1053,11 @@ export default function Dashboard() {
   };
 
   const handleDownload = () => {
-    if (tab === 'corr') {
+    if (isDbxTab(tab)) {
+      const view = dbxBuildView(dbxData, tab, { provider: dbxProvider, lookback: dbxLookback, ossMetric: dbxOssMetric });
+      downloadCSV(`databricks_${tab.replace('dbx-', '')}${tab === 'dbx-oss' ? `_${dbxOssMetric}` : ''}${(tab === 'dbx-token' || tab === 'dbx-wallet') ? `_${dbxProvider}` : ''}.csv`, dbxCsvRows(view));
+    }
+    else if (tab === 'corr') {
       if (orCorrMode === 'revenue') {
         downloadCSV('correlation_quarterly_revenue.csv', corrRevenuePoints.filter(p => p.provider === provider));
       } else {
@@ -1098,6 +1136,7 @@ export default function Dashboard() {
       <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
         <button style={tabStyle(source === 'openrouter')} onClick={() => { setSource('openrouter'); setTab('volume'); }}>OpenRouter</button>
         <button style={tabStyle(source === 'ramp')} onClick={() => { setSource('ramp'); setTab('ramp-adoption'); }}>Ramp</button>
+        <button style={tabStyle(source === 'databricks')} onClick={() => { setSource('databricks'); setTab('dbx-token'); }}>Databricks</button>
         <div style={{ width: 1, height: 24, background: '#ccc', margin: '0 8px' }} />
         {source === 'openrouter' && (
           <>
@@ -1125,12 +1164,46 @@ export default function Dashboard() {
             <button style={tabStyle(tab === 'ramp-cross')} onClick={() => setTab('ramp-cross')}>Cross-Source Comparison</button>
           </>
         )}
+        {source === 'databricks' && (
+          <>
+            {DBX_TABS.map(t => (
+              <button key={t.key} style={tabStyle(tab === t.key)} onClick={() => setTab(t.key)}>{t.label}</button>
+            ))}
+          </>
+        )}
         <button onClick={handleDownload} style={{ marginLeft: 'auto', padding: '8px 16px', background: '#2563eb', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
           Download CSV
         </button>
       </div>
 
-      {!isRampTab(tab) && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
+      {isDbxTab(tab) && (
+        <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+          {(tab === 'dbx-token' || tab === 'dbx-wallet') && (
+            <label>Provider:&nbsp;
+              <select value={dbxProvider} onChange={e => setDbxProvider(e.target.value)}>
+                <option value="all">All proprietary</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="openai">OpenAI</option>
+              </select>
+            </label>
+          )}
+          {tab === 'dbx-oss' && (
+            <label>Metric:&nbsp;
+              <select value={dbxOssMetric} onChange={e => setDbxOssMetric(e.target.value)}>
+                <option value="token">Token share</option>
+                <option value="wallet">Wallet share</option>
+              </select>
+            </label>
+          )}
+          <label>Lookback:&nbsp;
+            <select value={dbxLookback} onChange={e => setDbxLookback(e.target.value === 'all' ? 'all' : Number(e.target.value))}>
+              {DBX_LOOKBACKS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </label>
+        </div>
+      )}
+
+      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <label>Provider:&nbsp;
             <select value={provider} onChange={e => setProvider(e.target.value)}>
@@ -1289,7 +1362,9 @@ export default function Dashboard() {
         </div>
       )}
 
-      {tab === 'categories' ? (
+      {isDbxTab(tab) ? (
+        <DatabricksPanel data={dbxData} tab={tab} provider={dbxProvider} lookback={dbxLookback} ossMetric={dbxOssMetric} />
+      ) : tab === 'categories' ? (
         categoryWeekly.length === 0 ? <div style={{ padding: 20 }}>No category data</div> :
         <ResponsiveContainer width="100%" height={520}>
           <BarChart data={showPercent ? toPercent(categoryWeekly, categoryKeys) : categoryWeekly} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
@@ -2072,11 +2147,11 @@ export default function Dashboard() {
         </ResponsiveContainer>
       )}
 
-      <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
+      {!isDbxTab(tab) && <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
         {isRampTab(tab)
           ? 'Click any legend item to turn that series on or off. The label stays in the legend and turns gray when hidden. Lookback is measured from the latest date in that Ramp dataset, not today. Token Spend and Token Volume default to percent share; use the Share (%) / Index toggle to see Ramp\'s relative index (not dollars or tokens). Makers whose peak share stays under 1% are grouped into Other. Spend per employee can use a log scale; p99 and the top 1% are hidden by default because they dwarf the median.'
           : 'Click any legend item to turn that series on or off. Inactive labels turn light gray; the data is fully removed so the axis rescales. On the Correlation tab, click any dot to remove it. Model Mix shows daily stacked bars of top models. Task Categories shows weekly stacked estimates by use-case (programming, finance, health, etc.) from OpenRouter’s sampled category data. Macro Categories rolls those into OpenRouter’s official Code / Data / Agent / General groups (plus unclassified remainder).'}
-      </p>
+      </p>}
     </div>
   );
 }
