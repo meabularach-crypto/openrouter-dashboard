@@ -27,6 +27,7 @@ const ARR_POINTS = {
     { date: '2026-02-28', arr: 25e9 },
     { date: '2026-08-14', arr: 40e9 },
     { date: '2026-09-30', arr: 50e9 },
+    { date: '2026-11-30', arr: 50e9, unverified: true },
   ],
 };
 
@@ -928,7 +929,7 @@ export default function Dashboard() {
     prov,
     (ARR_POINTS[prov] || []).map(p => {
       const spend = nearestSpend(corrSpend[prov] || [], p.date);
-      return spend != null ? { date: p.date, provider: prov, spend, arr: p.arr, id: `${prov}:${p.date}` } : null;
+      return spend != null ? { date: p.date, provider: prov, spend, arr: p.arr, unverified: !!p.unverified, id: `${prov}:${p.date}` } : null;
     }).filter(Boolean).filter(p => !hiddenPoints.has(p.id)),
   ]));
 
@@ -1811,6 +1812,7 @@ export default function Dashboard() {
                           <div>{pointLabel}{isRevenue ? ` ${row.quarter}` : ` ${row.date}`}</div>
                           <div>{xLabel}: {'$' + (Number(row.spend) / 1e6).toFixed(2) + 'M'}</div>
                           <div>{isRevenue ? `${row.projected ? 'Implied revenue (trend line)' : 'Quarterly revenue'}: $${Number(row.revenue).toFixed(3)}B` : `ARR: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
+                          {!isRevenue && row.unverified && <div>Unverified: news report, Dec 3, 2026</div>}
                         </div>
                       );
                     }}
