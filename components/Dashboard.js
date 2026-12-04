@@ -1267,7 +1267,7 @@ export default function Dashboard() {
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <label>Provider:&nbsp;
             <select value={psProvider} onChange={e => setPsProvider(e.target.value)}>
-              <option value="all">All models (top 50)</option>
+              <option value="all">All models</option>
               <option value="anthropic">Anthropic</option>
               <option value="openai">OpenAI</option>
             </select>

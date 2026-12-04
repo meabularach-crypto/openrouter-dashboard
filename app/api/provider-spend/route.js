@@ -39,26 +39,55 @@ import { NextResponse } from 'next/server';
 // token volume, and older days are priced at today's rates.
 //
 // Model selection
-// - Top 50 models by total tokens over the requested window, across all makers (variant
-//   suffixes such as ":free" collapsed into the base slug; the aggregate "other" row skipped).
-// - provider=all (default): all top-50 models. provider=anthropic | openai: the same top-50
-//   set filtered by slug prefix (anthropic/ or openai/). The ranking is not recomputed.
-// - A selected model with no Models API match and no price at all is excluded and listed in
-//   meta.coverage.excluded.
+// - Every model in rankings-daily over the requested window (variant suffixes such as ":free"
+//   collapsed into the base slug; the aggregate "other" row skipped).
+// - provider=all (default): all those models. provider=anthropic | openai: filtered to slugs
+//   starting with anthropic/ or openai/.
+// - Unpriced models (no Models API match and no endpoint/Models API price) are excluded from
+//   the dollar series — they are not assigned $0 — and listed in meta.coverage.excluded.
+//   This matters most for Stealth: cloaked/unnamed models often have no public list price,
+//   so the Stealth line is $0 when every Stealth model in the window is unpriced.
 //
 // Series
-// - daily_by_maker: spend per model maker (slug prefix: anthropic, openai, google, ...), top
-//   makers plus "All other makers".
-// - daily_by_model: spend per model, top models plus "All other models".
-// Both include a "Total" series.
+// - daily_by_maker (default chart): fixed model-maker categories DeepSeek, Tencent, ZAI,
+//   OpenAI, Anthropic, Xiaomi, Nvidia, Google, Stealth, Minimax, Other, plus Total.
+// - daily_by_model: top models plus "All other models", plus Total.
 
 const RANKINGS = 'https://openrouter.ai/api/v1/datasets/rankings-daily';
 const MODELS = 'https://openrouter.ai/api/v1/models';
 const ENDPOINTS = id => `https://openrouter.ai/api/v1/models/${id}/endpoints`;
 const TOP_N = 50;
 const PROMPT_SHARE = 0.75;
-const TOP_MAKER_SERIES = 8;
 const TOP_MODEL_SERIES = 8;
+// Fixed maker buckets, in display order. Colors on the chart follow this order.
+const MAKERS = ['DeepSeek', 'Tencent', 'ZAI', 'OpenAI', 'Anthropic', 'Xiaomi', 'Nvidia', 'Google', 'Stealth', 'Minimax', 'Other'];
+const MAKER_BY_PREFIX = {
+  deepseek: 'DeepSeek',
+  tencent: 'Tencent',
+  'z-ai': 'ZAI',
+  zai: 'ZAI',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  xiaomi: 'Xiaomi',
+  nvidia: 'Nvidia',
+  google: 'Google',
+  minimax: 'Minimax',
+  stealth: 'Stealth',
+};
+
+// Map a rankings slug (and optional Models API name) to one of the 11 maker categories.
+function makerOf(slug, name) {
+  const s = String(slug || '').toLowerCase();
+  const prefix = s.split('/')[0];
+  const blob = `${s} ${name || ''}`.toLowerCase();
+  // Stealth: stealth/* and openrouter/* (OpenRouter's own/cloaked models), plus any
+  // slug or display name that contains "stealth" or "cloaked". Unnamed previews under
+  // other maker prefixes (for example baidu/*-preview) stay with that maker or Other.
+  if (prefix === 'stealth' || prefix === 'openrouter' || /\bstealth\b/.test(blob) || /\bcloaked\b/.test(blob)) {
+    return 'Stealth';
+  }
+  return MAKER_BY_PREFIX[prefix] || 'Other';
+}
 
 function perM(x) {
   if (x == null || x === '') return null;
@@ -164,8 +193,9 @@ export async function GET(req) {
     const dates = [...allDates].sort();
 
     const ranked = Object.entries(modelTotals).sort((a, b) => b[1] - a[1]);
-    const top50 = ranked.slice(0, TOP_N).map(([slug, tokens], i) => ({ rank: i + 1, slug, tokens }));
-    const selected = prefix ? top50.filter(m => m.slug.startsWith(prefix)) : top50;
+    const allRanked = ranked.map(([slug, tokens], i) => ({ rank: i + 1, slug, tokens }));
+    const top50 = allRanked.slice(0, TOP_N);
+    const selected = prefix ? allRanked.filter(m => m.slug.startsWith(prefix)) : allRanked;
 
     // 2. Models API: slug mapping plus fallback list prices.
     const slugToModel = {};
@@ -212,9 +242,12 @@ export async function GET(req) {
         }
       }
       if (!med) reason = id ? 'no priced endpoints and no Models API price' : 'no Models API match for this rankings slug';
+      const displayName = meta?.name || m.slug;
       return {
         ...m,
         id,
+        name: displayName,
+        maker: makerOf(m.slug, displayName),
         price_source: med ? source : null,
         prompt_per_m: med ? med.prompt_per_m : null,
         completion_per_m: med ? med.completion_per_m : null,
@@ -231,33 +264,27 @@ export async function GET(req) {
     const covered = priced.filter(m => m.blended_per_m != null);
     const excluded = priced.filter(m => m.blended_per_m == null);
 
-    // 4. Daily spend per model and per maker.
-    const makerOf = slug => slug.split('/')[0];
-    const modelName = m => (slugToModel[m.slug]?.name || m.id || m.slug);
+    // 4. Daily spend per model and per (fixed) maker category.
+    const modelName = m => m.name || slugToModel[m.slug]?.name || m.id || m.slug;
     const byDateModel = {};
     const modelUsdTotals = {};
-    const makerUsdTotals = {};
     for (const date of dates) byDateModel[date] = {};
     for (const m of covered) {
       for (const [date, tokens] of Object.entries(tokensByModelDate[m.slug] || {})) {
         const usd = (tokens / 1e6) * m.blended_per_m;
         byDateModel[date][m.slug] = (byDateModel[date][m.slug] || 0) + usd;
         modelUsdTotals[m.slug] = (modelUsdTotals[m.slug] || 0) + usd;
-        makerUsdTotals[makerOf(m.slug)] = (makerUsdTotals[makerOf(m.slug)] || 0) + usd;
       }
     }
-    const topModels = Object.entries(modelUsdTotals).sort((a, b) => b[1] - a[1]).map(([s]) => s);
-    const topMakers = Object.entries(makerUsdTotals).sort((a, b) => b[1] - a[1]).map(([s]) => s);
+    const topModels = Object.entries(modelUsdTotals).sort((a, b) => b[1] - a[1]).map(([sl]) => sl);
     const shownModels = topModels.slice(0, TOP_MODEL_SERIES);
-    const shownMakers = topMakers.slice(0, TOP_MAKER_SERIES);
     const OTHER_MODELS = 'All other models';
-    const OTHER_MAKERS = 'All other makers';
     const bySlug = Object.fromEntries(covered.map(m => [m.slug, m]));
-    const labelModel = slug => (bySlug[slug] ? modelName(bySlug[slug]) : slug);
+    const labelModel = sl => (bySlug[sl] ? modelName(bySlug[sl]) : sl);
     // Model display names can collide; fall back to the slug when they do.
     const nameCounts = {};
-    for (const s of shownModels) nameCounts[labelModel(s)] = (nameCounts[labelModel(s)] || 0) + 1;
-    const modelLabel = s => (nameCounts[labelModel(s)] > 1 ? s : labelModel(s));
+    for (const sl of shownModels) nameCounts[labelModel(sl)] = (nameCounts[labelModel(sl)] || 0) + 1;
+    const modelLabel = sl => (nameCounts[labelModel(sl)] > 1 ? sl : labelModel(sl));
 
     const dailyByModel = dates.map(date => {
       const row = { date };
@@ -268,26 +295,21 @@ export async function GET(req) {
         if (shownModels.includes(slug)) row[modelLabel(slug)] = round(usd);
         else rest += usd;
       }
-      for (const s of shownModels) if (row[modelLabel(s)] == null) row[modelLabel(s)] = 0;
+      for (const sl of shownModels) if (row[modelLabel(sl)] == null) row[modelLabel(sl)] = 0;
       if (topModels.length > shownModels.length) row[OTHER_MODELS] = round(rest);
       row.Total = round(total);
       return row;
     });
     const dailyByMaker = dates.map(date => {
       const row = { date };
-      const sums = {};
+      for (const mk of MAKERS) row[mk] = 0;
       let total = 0;
       for (const [slug, usd] of Object.entries(byDateModel[date])) {
-        sums[makerOf(slug)] = (sums[makerOf(slug)] || 0) + usd;
+        const mk = bySlug[slug]?.maker || makerOf(slug);
+        row[mk] = (row[mk] || 0) + usd;
         total += usd;
       }
-      let rest = 0;
-      for (const [mk, usd] of Object.entries(sums)) {
-        if (shownMakers.includes(mk)) row[mk] = round(usd);
-        else rest += usd;
-      }
-      for (const mk of shownMakers) if (row[mk] == null) row[mk] = 0;
-      if (topMakers.length > shownMakers.length) row[OTHER_MAKERS] = round(rest);
+      for (const mk of MAKERS) row[mk] = round(row[mk]);
       row.Total = round(total);
       return row;
     });
@@ -308,14 +330,28 @@ export async function GET(req) {
           total += usd;
         }
       }
+      const makerSpend = Object.fromEntries(MAKERS.map(mk => [mk, 0]));
+      const makerTok = Object.fromEntries(MAKERS.map(mk => [mk, 0]));
+      for (const [slug, usd] of Object.entries(spend)) {
+        const mk = bySlug[slug]?.maker || makerOf(slug);
+        makerSpend[mk] += usd;
+        makerTok[mk] += tok[slug] || 0;
+      }
       latestWeek = {
         start: wStart,
         end: wEnd,
         days_with_data: inWeek.length,
         total_usd: round(total),
+        makers: MAKERS.map(mk => ({
+          maker: mk,
+          tokens: makerTok[mk],
+          usd: round(makerSpend[mk]),
+          share: total > 0 ? round(makerSpend[mk] / total, 4) : 0,
+        })),
         models: Object.entries(spend).sort((a, b) => b[1] - a[1]).slice(0, 15).map(([slug, usd]) => ({
           slug,
           name: labelModel(slug),
+          maker: bySlug[slug]?.maker || makerOf(slug),
           tokens: tok[slug],
           prompt_per_m: round(bySlug[slug].prompt_per_m, 4),
           completion_per_m: round(bySlug[slug].completion_per_m, 4),
@@ -328,23 +364,33 @@ export async function GET(req) {
 
     const selectedTokens = selected.reduce((a, m) => a + m.tokens, 0);
     const coveredTokens = covered.reduce((a, m) => a + m.tokens, 0);
+    const unpricedByMaker = {};
+    for (const m of excluded) {
+      const mk = m.maker || makerOf(m.slug, m.name);
+      if (!unpricedByMaker[mk]) unpricedByMaker[mk] = { models: 0, tokens: 0, slugs: [] };
+      unpricedByMaker[mk].models += 1;
+      unpricedByMaker[mk].tokens += m.tokens;
+      unpricedByMaker[mk].slugs.push(m.slug);
+    }
+    const stealthUnpriced = unpricedByMaker.Stealth || { models: 0, tokens: 0, slugs: [] };
 
     return NextResponse.json({
       provider,
       daily: dailyByMaker,
       daily_by_maker: dailyByMaker,
       daily_by_model: dailyByModel,
-      makers: [...shownMakers, ...(topMakers.length > shownMakers.length ? [OTHER_MAKERS] : []), 'Total'],
+      makers: [...MAKERS, 'Total'],
       models: [...shownModels.map(modelLabel), ...(topModels.length > shownModels.length ? [OTHER_MODELS] : []), 'Total'],
       latest_week: latestWeek,
       model_prices: covered.map(m => ({
-        rank: m.rank, slug: m.slug, id: m.id, tokens: m.tokens,
+        rank: m.rank, slug: m.slug, id: m.id, maker: m.maker, tokens: m.tokens,
         prompt_per_m: round(m.prompt_per_m, 4), completion_per_m: round(m.completion_per_m, 4),
         blended_per_m: round(m.blended_per_m, 4), price_source: m.price_source, endpoints_used: m.endpoints_used,
       })),
       meta: {
         label: 'list-price ceiling estimate',
-        top_n: TOP_N,
+        maker_categories: MAKERS,
+        models_in_window: allRanked.length,
         top50_models_total: top50.length,
         coverage: {
           filter: provider,
@@ -352,7 +398,10 @@ export async function GET(req) {
           priced_models: covered.length,
           selected_tokens: selectedTokens,
           priced_tokens: coveredTokens,
-          excluded: excluded.map(m => ({ rankings_slug: m.slug, id: m.id, reason: m.reason })),
+          excluded: excluded.map(m => ({ rankings_slug: m.slug, id: m.id, maker: m.maker || makerOf(m.slug, m.name), reason: m.reason, tokens: m.tokens })),
+          unpriced_by_maker: unpricedByMaker,
+          stealth_unpriced: stealthUnpriced,
+          stealth_handling: 'Unpriced Stealth models (no public list price) are excluded from the dollar estimate; they are not assigned a $0 price. The Stealth series is zero when every Stealth model in the window is unpriced.',
           models_api_fallback: covered.filter(m => m.price_source === 'models_api').map(m => m.slug),
         },
         price_aggregation: 'Median across a model\'s infrastructure endpoints (endpoints API), prompt and completion medians computed separately; service-tier variants excluded; Models API price used only when a model has no priced endpoints.',
