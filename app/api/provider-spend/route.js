@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 
-// Provider-level spend estimate for Anthropic and OpenAI models on OpenRouter.
+// Estimated daily DOLLAR spend on OpenRouter by infrastructure (serving) provider:
+// Together, Groq, Fireworks, Novita and Other. These are the companies that host the
+// API calls, as listed by the per-model endpoints API, not the model makers.
 //
 // Sources
 // - Token volumes: OpenRouter rankings-daily dataset (same feed as /api/data),
@@ -22,11 +24,15 @@ import { NextResponse } from 'next/server';
 // Model selection
 // - Top 50 models by total tokens over the requested window, across all makers, from
 //   rankings-daily (variant suffixes like ":free" collapsed into the base slug; the
-//   aggregate "other" row is skipped). Of those, only models whose slug starts with the
-//   requested maker (anthropic/ or openai/) are priced. That maker filter keeps
-//   OpenAI's open-weight gpt-oss models in the OpenAI view, because OpenRouter lists
-//   them under openai/ and they are the models third-party hosts actually serve.
-// - A top-50 model that has no Models API match or no endpoints is excluded from spend
+//   aggregate "other" row is skipped).
+// - provider=all (default): every top-50 model's tokens feed the provider allocation,
+//   so hosts like Together, Groq, Fireworks and Novita show up wherever they serve an
+//   open-weight model in the top 50.
+// - provider=anthropic or provider=openai: the same top-50 set, filtered to models whose
+//   slug starts with anthropic/ or openai/. The ranking is NOT recomputed per maker; the
+//   filter only decides which of the top-50 models' tokens are included. The openai/
+//   filter keeps OpenAI's open-weight gpt-oss models when they are in the top 50.
+// - A selected model that has no Models API match or no endpoints is excluded from spend
 //   and listed in meta.coverage.excluded.
 //
 // Weighting assumption (read this before using the numbers)
@@ -132,8 +138,9 @@ export async function GET(req) {
   const url = new URL(req.url);
   const daysParam = url.searchParams.get('days') || '84';
   const isSince2025 = daysParam === 'since2025';
-  const provider = (url.searchParams.get('provider') || 'anthropic').toLowerCase() === 'openai' ? 'openai' : 'anthropic';
-  const prefix = `${provider}/`;
+  const providerParam = (url.searchParams.get('provider') || 'all').toLowerCase();
+  const provider = providerParam === 'openai' || providerParam === 'anthropic' ? providerParam : 'all';
+  const prefix = provider === 'all' ? null : `${provider}/`;
 
   const end = new Date();
   end.setUTCDate(end.getUTCDate() - 1);
@@ -184,7 +191,8 @@ export async function GET(req) {
 
     const ranked = Object.entries(modelTotals).sort((a, b) => b[1] - a[1]);
     const top50 = ranked.slice(0, TOP_N).map(([slug, tokens], i) => ({ rank: i + 1, slug, tokens }));
-    const makerTop = top50.filter(m => m.slug.startsWith(prefix));
+    // Models whose tokens feed the allocation: all top 50, or the maker-filtered subset.
+    const makerTop = prefix ? top50.filter(m => m.slug.startsWith(prefix)) : top50;
 
     // 2. Map rankings permaslugs to Models API ids via canonical_slug.
     const slugToId = {};
@@ -203,7 +211,8 @@ export async function GET(req) {
 
     // 3. Endpoints per model (public, no key needed).
     const endpointsFetchedAt = new Date().toISOString();
-    const priced = await Promise.all(makerTop.map(async m => {
+    // Fetched in batches of 10 so the all-models view (up to 50 calls) stays polite.
+    const fetchModel = async m => {
       const id = slugToId[m.slug];
       if (!id) return { ...m, id: null, endpoints: [], reason: 'no Models API match for this rankings slug' };
       try {
@@ -219,7 +228,11 @@ export async function GET(req) {
         console.warn(`OpenRouter endpoints fetch failed for ${id}: ${e.message}`);
         return { ...m, id, endpoints: [], reason: 'endpoints fetch failed' };
       }
-    }));
+    };
+    const priced = [];
+    for (let i = 0; i < makerTop.length; i += 10) {
+      priced.push(...await Promise.all(makerTop.slice(i, i + 10).map(fetchModel)));
+    }
     const covered = priced.filter(m => m.endpoints.some(e => e.included));
     const excluded = priced.filter(m => !m.endpoints.some(e => e.included));
 
@@ -326,6 +339,8 @@ export async function GET(req) {
         top_n: TOP_N,
         top50_models_total: top50.length,
         coverage: {
+          filter: provider,
+          // Names kept for compatibility: with provider=all, "maker" means all top-50 models.
           maker_models_in_top50: makerTop.length,
           maker_models_with_endpoints: covered.length,
           maker_tokens_in_top50: makerTokens,

@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import {
   ComposedChart, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, BarChart,
 } from 'recharts';
@@ -110,6 +111,9 @@ const TAB_TITLES = {
 };
 
 export default function DatabricksPanel({ data, tab, provider, lookback, ossMetric }) {
+  // Legend click-to-toggle; keys are namespaced by sub-tab (and metric on the open-weight
+  // tab) so a series key reused across sub-tabs does not hide the wrong chart's series.
+  const [hidden, setHidden] = useState({});
   if (!data) return <div style={{ padding: 20 }}>No Databricks data</div>;
   const view = dbxBuildView(data, tab, { provider, lookback, ossMetric });
   if (!view.rows.length || !view.series.length) return <div style={{ padding: 20 }}>No Databricks data for this selection</div>;
@@ -122,7 +126,16 @@ export default function DatabricksPanel({ data, tab, provider, lookback, ossMetr
   const filtered = (tab === 'dbx-token' || tab === 'dbx-wallet') && provider !== 'all';
   const yDomain = isSplit || !filtered ? [0, 100] : ['auto', 'auto'];
   const pct = v => `${(Number(v) || 0).toFixed(0)}%`;
-  const legendPayload = view.series.map(s => ({ value: s.label, dataKey: s.key, color: s.color, type: isSplit ? 'line' : 'rect' }));
+  const ns = tab === 'dbx-oss' ? `${tab}:${ossMetric}` : tab;
+  const isHidden = k => !!hidden[`${ns}::${k}`];
+  const onLegendClick = e => {
+    const k = e?.dataKey;
+    if (k != null) setHidden(prev => ({ ...prev, [`${ns}::${k}`]: !prev[`${ns}::${k}`] }));
+  };
+  const legendFmt = (value, entry) => (isHidden(entry?.dataKey)
+    ? <span style={{ color: '#aaa', opacity: 0.55 }}>{value}</span>
+    : legendText(value));
+  const legendPayload = view.series.map(s => ({ value: s.label, dataKey: s.key, color: s.color, type: isSplit ? 'line' : 'rect', inactive: isHidden(s.key) }));
   const margin = { top: 10, right: 30, left: 10, bottom: 60 };
   const tooltip = (
     <Tooltip
@@ -146,18 +159,18 @@ export default function DatabricksPanel({ data, tab, provider, lookback, ossMetr
           <ComposedChart data={view.rows} margin={margin}>
             <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" />
             {xAxis}{yAxis}{tooltip}
-            <Legend payload={legendPayload} formatter={legendText} />
+            <Legend payload={legendPayload} formatter={legendFmt} onClick={onLegendClick} wrapperStyle={{ cursor: 'pointer' }} />
             {view.series.map(s => (
-              <Line key={s.key} type="monotone" dataKey={s.key} name={s.key} stroke={s.color} strokeWidth={2.5} dot={{ r: 3 }} connectNulls isAnimationActive={false} />
+              <Line key={s.key} type="monotone" dataKey={s.key} name={s.key} stroke={s.color} strokeWidth={2.5} dot={{ r: 3 }} connectNulls isAnimationActive={false} hide={isHidden(s.key)} />
             ))}
           </ComposedChart>
         ) : (
           <BarChart data={view.rows} margin={margin}>
             <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" />
             {xAxis}{yAxis}{tooltip}
-            <Legend payload={legendPayload} formatter={legendText} wrapperStyle={{ fontSize: 12 }} />
+            <Legend payload={legendPayload} formatter={legendFmt} onClick={onLegendClick} wrapperStyle={{ fontSize: 12, cursor: 'pointer' }} />
             {view.series.map(s => (
-              <Bar key={s.key} dataKey={s.key} name={s.key} stackId="a" fill={s.color} stroke="#0f172a" strokeWidth={0.5} isAnimationActive={false} />
+              <Bar key={s.key} dataKey={s.key} name={s.key} stackId="a" fill={s.color} stroke="#0f172a" strokeWidth={0.5} isAnimationActive={false} hide={isHidden(s.key)} />
             ))}
           </BarChart>
         )}

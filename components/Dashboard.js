@@ -689,7 +689,7 @@ export default function Dashboard() {
   // OpenRouter Provider Spend sub-tab. Own maker/lookback state so the shared `days`
   // options on the other OpenRouter tabs are untouched; lookback here is 12/26/52 weeks or since 2025.
   const [psData, setPsData] = useState(null);
-  const [psProvider, setPsProvider] = useState('anthropic');
+  const [psProvider, setPsProvider] = useState('all');
   const [psLookback, setPsLookback] = useState('84');
   const [psGroup, setPsGroup] = useState('buckets');
 
@@ -701,7 +701,17 @@ export default function Dashboard() {
     trailing28_anthropic: true, trailing28_openai: true,
   });
 
-  const toggleSeries = (key) => setVisible(prev => ({ ...prev, [key]: !prev[key] }));
+  // `=== false` so a key that was never initialized hides on the first click.
+  const toggleSeries = (key) => setVisible(prev => ({ ...prev, [key]: prev[key] === false }));
+  // Dynamic series keys (categories, macros, providers, models, Ramp makers/series) are
+  // namespaced by tab in `visible`, so e.g. "other" or "anthropic" hidden on one tab does
+  // not hide a same-named series on another tab (or the fixed Consolidated keys).
+  const vk = (k) => `${tab}::${k}`;
+
+  // Legend click-to-toggle for charts that had none. Kept apart from `visible` and
+  // namespaced by chart id, so a series name reused on another chart ("Anthropic",
+  // "Trend", "OpenAI") never hides the wrong series.
+  const [hiddenSeries, setHiddenSeries] = useState({});
 
   useEffect(() => {
     if (!RAMP_TAB_DATASETS[tab]) return undefined;
@@ -1133,6 +1143,23 @@ export default function Dashboard() {
     if (key) toggleSeries(key);
   };
 
+  // Scatter series have no dataKey, so their legend key falls back to the series name.
+  const seriesLegendKey = (e) => e?.dataKey ?? e?.payload?.dataKey ?? e?.value ?? e?.payload?.name ?? null;
+  const isSeriesHidden = (chart, key) => !!hiddenSeries[`${chart}::${key}`];
+  // Legend props for a chart: click toggles the series (rendered with `hide`, so it stays in
+  // the legend, grayed like the existing inactive style). visibleColor keeps a chart's
+  // existing text color; when omitted, Recharts' default (series color) is kept.
+  const chartLegendProps = (chart, visibleColor) => ({
+    onClick: (e) => {
+      const k = seriesLegendKey(e);
+      if (k != null) setHiddenSeries(prev => ({ ...prev, [`${chart}::${k}`]: !prev[`${chart}::${k}`] }));
+    },
+    formatter: (value, entry) => (isSeriesHidden(chart, seriesLegendKey(entry) ?? value)
+      ? <span style={{ color: '#aaa', opacity: 0.55 }}>{value}</span>
+      : (visibleColor ? <span style={{ color: visibleColor }}>{value}</span> : value)),
+    wrapperStyle: { cursor: 'pointer' },
+  });
+
   const volumeLegendPayload = [
     { value: 'Daily tokens', dataKey: 'tokens', color: '#8884d8', type: 'line' },
     { value: '7-day trailing', dataKey: 'trailing7', color: '#82ca9d', type: 'line' },
@@ -1240,6 +1267,7 @@ export default function Dashboard() {
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <label>Provider:&nbsp;
             <select value={psProvider} onChange={e => setPsProvider(e.target.value)}>
+              <option value="all">All models (top 50)</option>
               <option value="anthropic">Anthropic</option>
               <option value="openai">OpenAI</option>
             </select>
@@ -1434,13 +1462,13 @@ export default function Dashboard() {
               formatter={legendFormatter}
               payload={categoryKeys.map(cat => ({
                 value: cat,
-                dataKey: cat,
+                dataKey: vk(cat),
                 color: CATEGORY_COLORS[cat] || '#888',
                 type: 'rect',
               }))}
             />
             {categoryKeys.map((cat) => (
-              visible[cat] !== false && (
+              visible[vk(cat)] !== false && (
                 <Bar
                   key={cat}
                   dataKey={cat}
@@ -1455,7 +1483,7 @@ export default function Dashboard() {
       ) : tab === 'macros' ? (
         macroWeekly.length === 0 ? <div style={{ padding: 20 }}>No macro category data</div> :
         (() => {
-          const visibleKeys = macroKeys.filter(k => visible[k] !== false);
+          const visibleKeys = macroKeys.filter(k => visible[vk(k)] !== false);
           const chartData = showPercent ? toPercent(macroWeekly, visibleKeys) : macroWeekly;
           return (
             <ResponsiveContainer width="100%" height={520}>
@@ -1469,13 +1497,13 @@ export default function Dashboard() {
                   formatter={legendFormatter}
                   payload={macroKeys.map(m => ({
                     value: m,
-                    dataKey: m,
+                    dataKey: vk(m),
                     color: MACRO_COLORS[m] || '#888',
                     type: 'rect',
                   }))}
                 />
                 {macroKeys.map((m) => (
-                  visible[m] !== false && (
+                  visible[vk(m)] !== false && (
                     <Bar
                       key={m}
                       dataKey={m}
@@ -1502,13 +1530,13 @@ export default function Dashboard() {
               formatter={legendFormatter}
               payload={openWeightKeys.map(p => ({
                 value: p === 'x-ai' ? 'xAI' : p === 'z-ai' ? 'Z.ai' : p === 'moonshotai' ? 'Moonshot AI' : p,
-                dataKey: p,
+                dataKey: vk(p),
                 color: PROVIDER_COLORS[p] || '#888',
                 type: 'rect',
               }))}
             />
             {openWeightKeys.map((p) => (
-              visible[p] !== false && (
+              visible[vk(p)] !== false && (
                 <Bar
                   key={p}
                   dataKey={p}
@@ -1550,13 +1578,13 @@ export default function Dashboard() {
                       wrapperStyle={{ cursor: 'pointer' }}
                       payload={ordered.map(s => ({
                         value: ADOPTION_LABELS[s] || s,
-                        dataKey: s,
-                        color: visible[s] === false ? '#aaa' : (ADOPTION_COLORS[s] || '#888'),
+                        dataKey: vk(s),
+                        color: visible[vk(s)] === false ? '#aaa' : (ADOPTION_COLORS[s] || '#888'),
                         type: 'line',
                       }))}
                     />
                     {ordered.map(s => (
-                      visible[s] !== false && (
+                      visible[vk(s)] !== false && (
                         <Line
                           key={s}
                           type="monotone"
@@ -1598,13 +1626,13 @@ export default function Dashboard() {
                       wrapperStyle={{ cursor: 'pointer' }}
                       payload={series.map(s => ({
                         value: s.label,
-                        dataKey: s.key,
-                        color: visible[s.key] === false ? '#aaa' : s.color,
+                        dataKey: vk(s.key),
+                        color: visible[vk(s.key)] === false ? '#aaa' : s.color,
                         type: 'line',
                       }))}
                     />
                     {series.map(s => (
-                      visible[s.key] !== false && (
+                      visible[vk(s.key)] !== false && (
                         <Line
                           key={s.key}
                           type="monotone"
@@ -1674,10 +1702,10 @@ export default function Dashboard() {
                     <YAxis type="number" dataKey="rampIndex" name={rampLabel} tick={axisTick} stroke="#94a3b8" tickFormatter={v => Number(v).toFixed(1)} domain={['auto', 'auto']}
                       label={{ value: rampLabel, angle: -90, position: 'insideLeft', offset: 0, style: { textAnchor: 'middle' }, fill: '#cbd5e1', fontSize: 12 }} />
                     <Tooltip content={scatterTip} />
-                    <Legend verticalAlign="top" />
-                    <Scatter name={`${provLabel} (weekly)`} data={pts} fill={provColor} isAnimationActive={false} />
+                    <Legend verticalAlign="top" {...chartLegendProps('ramp-cross-scatter')} />
+                    <Scatter name={`${provLabel} (weekly)`} data={pts} fill={provColor} isAnimationActive={false} hide={isSeriesHidden('ramp-cross-scatter', `${provLabel} (weekly)`)} />
                     {trend.length === 2 && (
-                      <Scatter name="Trend" data={trend} line={{ stroke: '#94a3b8', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#94a3b8" isAnimationActive={false} />
+                      <Scatter name="Trend" data={trend} line={{ stroke: '#94a3b8', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#94a3b8" isAnimationActive={false} hide={isSeriesHidden('ramp-cross-scatter', 'Trend')} />
                     )}
                   </ScatterChart>
                 </ResponsiveContainer>
@@ -1692,9 +1720,9 @@ export default function Dashboard() {
                     <YAxis yAxisId="right" orientation="right" tick={axisTick} stroke="#94a3b8" tickFormatter={v => Number(v).toFixed(1)} domain={['auto', 'auto']}
                       label={{ value: 'Ramp token-spend index', angle: 90, position: 'insideRight', offset: 0, style: { textAnchor: 'middle' }, fill: '#cbd5e1', fontSize: 12 }} />
                     <Tooltip contentStyle={tipStyle} labelStyle={{ color: '#e2e8f0' }} formatter={(value, name) => name === 'orSpend' ? [formatUsd(value), 'OpenRouter est. spend (left, $)'] : [Number(value).toFixed(2), 'Ramp index (right)']} labelFormatter={l => `Week ending ${l}`} />
-                    <Legend />
-                    <Line yAxisId="left" type="monotone" dataKey="orSpend" name="OpenRouter est. spend, weekly ($, left axis)" stroke="#8884d8" strokeWidth={2} dot={{ r: 2 }} connectNulls isAnimationActive={false} />
-                    <Line yAxisId="right" type="monotone" dataKey="rampIndex" name="Ramp token-spend index (right axis)" stroke="#f39c12" strokeWidth={2} dot={{ r: 2 }} connectNulls isAnimationActive={false} />
+                    <Legend {...chartLegendProps('ramp-cross-line')} />
+                    <Line yAxisId="left" type="monotone" dataKey="orSpend" name="OpenRouter est. spend, weekly ($, left axis)" stroke="#8884d8" strokeWidth={2} dot={{ r: 2 }} connectNulls isAnimationActive={false} hide={isSeriesHidden('ramp-cross-line', 'orSpend')} />
+                    <Line yAxisId="right" type="monotone" dataKey="rampIndex" name="Ramp token-spend index (right axis)" stroke="#f39c12" strokeWidth={2} dot={{ r: 2 }} connectNulls isAnimationActive={false} hide={isSeriesHidden('ramp-cross-line', 'rampIndex')} />
                   </ComposedChart>
                 </ResponsiveContainer>
 
@@ -1770,18 +1798,18 @@ export default function Dashboard() {
                       }}
                       labelFormatter={() => ''}
                     />
-                    <Legend />
-                    <Scatter name="Anthropic" data={points} fill="#e74c3c" />
+                    <Legend {...chartLegendProps('ramp-corr')} />
+                    <Scatter name="Anthropic" data={points} fill="#e74c3c" hide={isSeriesHidden('ramp-corr', 'Anthropic')} />
                     {trend.length === 2 && (
-                      <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" />
+                      <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" hide={isSeriesHidden('ramp-corr', 'Trend')} />
                     )}
                     {rampMarkers.filter(m => m.scenario === 'flat').length > 0 && (
-                      <Scatter name="Q4 2026 (projected): flat hold" data={rampMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond}>
+                      <Scatter name="Q4 2026 (projected): flat hold" data={rampMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond} hide={isSeriesHidden('ramp-corr', 'Q4 2026 (projected): flat hold')}>
                         <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_FLAT_COLOR} dx={-14} dy={-12} />} />
                       </Scatter>
                     )}
                     {rampMarkers.filter(m => m.scenario === 'growth').length > 0 && (
-                      <Scatter name="Q4 2026 (projected): trailing-2wk growth" data={rampMarkers.filter(m => m.scenario === 'growth')} fill={Q4_GROWTH_COLOR} legendType="star" shape={FilledStar}>
+                      <Scatter name="Q4 2026 (projected): trailing-2wk growth" data={rampMarkers.filter(m => m.scenario === 'growth')} fill={Q4_GROWTH_COLOR} legendType="star" shape={FilledStar} hide={isSeriesHidden('ramp-corr', 'Q4 2026 (projected): trailing-2wk growth')}>
                         <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_GROWTH_COLOR} dx={10} dy={24} />} />
                       </Scatter>
                     )}
@@ -1835,9 +1863,9 @@ export default function Dashboard() {
                     <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
                     <YAxis tickFormatter={v => '$' + (Number(v) || 0).toFixed(2)} />
                     <Tooltip formatter={(value, name) => [value != null ? '$' + Number(value).toFixed(3) : '—', name]} />
-                    <Legend />
+                    <Legend {...chartLegendProps('ramp-token-prices')} />
                     {keys.map((k, i) => (
-                      <Line key={k} type="monotone" dataKey={k} stroke={COLORS[i % COLORS.length]} name={k} dot={false} strokeWidth={2} />
+                      <Line key={k} type="monotone" dataKey={k} stroke={COLORS[i % COLORS.length]} name={k} dot={false} strokeWidth={2} hide={isSeriesHidden('ramp-token-prices', k)} />
                     ))}
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -1881,13 +1909,13 @@ export default function Dashboard() {
                       wrapperStyle={{ cursor: 'pointer' }}
                       payload={keys.map(m => ({
                         value: RAMP_MAKER_LABELS[m] || m,
-                        dataKey: m,
-                        color: visible[m] === false ? '#aaa' : (RAMP_MAKER_COLORS[m] || '#888'),
+                        dataKey: vk(m),
+                        color: visible[vk(m)] === false ? '#aaa' : (RAMP_MAKER_COLORS[m] || '#888'),
                         type: 'line',
                       }))}
                     />
                     {keys.map(m => (
-                      visible[m] !== false && (
+                      visible[vk(m)] !== false && (
                         <Line
                           key={m}
                           type="monotone"
@@ -1913,13 +1941,13 @@ export default function Dashboard() {
                       wrapperStyle={{ cursor: 'pointer' }}
                       payload={keys.map(m => ({
                         value: RAMP_MAKER_LABELS[m] || m,
-                        dataKey: m,
-                        color: visible[m] === false ? '#aaa' : (RAMP_MAKER_COLORS[m] || '#888'),
+                        dataKey: vk(m),
+                        color: visible[vk(m)] === false ? '#aaa' : (RAMP_MAKER_COLORS[m] || '#888'),
                         type: 'rect',
                       }))}
                     />
                     {keys.map(m => (
-                      visible[m] !== false && (
+                      visible[vk(m)] !== false && (
                         <Area
                           key={m}
                           type="monotone"
@@ -1958,13 +1986,13 @@ export default function Dashboard() {
               formatter={legendFormatter}
               payload={providerKeys.map(p => ({
                 value: p,
-                dataKey: p,
+                dataKey: vk(p),
                 color: PROVIDER_COLORS[p] || '#888',
                 type: 'rect',
               }))}
             />
             {providerKeys.map((p) => (
-              visible[p] !== false && (
+              visible[vk(p)] !== false && (
                 <Bar
                   key={p}
                   dataKey={p}
@@ -1998,13 +2026,13 @@ export default function Dashboard() {
               formatter={legendFormatter}
               payload={modelKeys.map((model, i) => ({
                 value: model,
-                dataKey: model,
+                dataKey: vk(model),
                 color: MODEL_COLORS[i % MODEL_COLORS.length],
                 type: 'rect',
               }))}
             />
             {modelKeys.map((model, i) => (
-              visible[model] !== false && (
+              visible[vk(model)] !== false && (
                 <Bar
                   key={model}
                   dataKey={model}
@@ -2029,13 +2057,13 @@ export default function Dashboard() {
               formatter={legendFormatter}
               payload={modelByProviderKeys.map((model, i) => ({
                 value: model,
-                dataKey: model,
+                dataKey: vk(model),
                 color: MODEL_COLORS[i % MODEL_COLORS.length],
                 type: 'rect',
               }))}
             />
             {modelByProviderKeys.map((model, i) => (
-              visible[model] !== false && (
+              visible[vk(model)] !== false && (
                 <Bar
                   key={model}
                   dataKey={model}
@@ -2118,18 +2146,19 @@ export default function Dashboard() {
                       );
                     }}
                   />
-                  <Legend onClick={legendClick} formatter={legendFormatter} />
-                  <Scatter name={label} data={points} fill={color} onClick={(e) => handlePointClick(e)} />
+                  {/* Scatter series have no dataKey, so the shared legendClick could not toggle them; use the namespaced toggle and keep legendFormatter's #333 text. */}
+                  <Legend {...chartLegendProps('or-corr', '#333')} />
+                  <Scatter name={label} data={points} fill={color} onClick={(e) => handlePointClick(e)} hide={isSeriesHidden('or-corr', label)} />
                   {trend.length === 2 && (
-                    <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" />
+                    <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" hide={isSeriesHidden('or-corr', 'Trend')} />
                   )}
                   {orMarkers.filter(m => m.scenario === 'flat').length > 0 && (
-                    <Scatter name="Q4 2026 (projected): flat hold" data={orMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond}>
+                    <Scatter name="Q4 2026 (projected): flat hold" data={orMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond} hide={isSeriesHidden('or-corr', 'Q4 2026 (projected): flat hold')}>
                       <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_FLAT_COLOR} dx={-14} dy={-12} />} />
                     </Scatter>
                   )}
                   {orMarkers.filter(m => m.scenario === 'growth').length > 0 && (
-                    <Scatter name="Q4 2026 (projected): trailing-2wk growth" data={orMarkers.filter(m => m.scenario === 'growth')} fill={Q4_GROWTH_COLOR} legendType="star" shape={FilledStar}>
+                    <Scatter name="Q4 2026 (projected): trailing-2wk growth" data={orMarkers.filter(m => m.scenario === 'growth')} fill={Q4_GROWTH_COLOR} legendType="star" shape={FilledStar} hide={isSeriesHidden('or-corr', 'Q4 2026 (projected): trailing-2wk growth')}>
                       <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_GROWTH_COLOR} dx={10} dy={24} />} />
                     </Scatter>
                   )}

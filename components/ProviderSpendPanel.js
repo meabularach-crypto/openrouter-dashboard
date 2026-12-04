@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
@@ -51,10 +52,24 @@ export function psCsvRows(data, group) {
 }
 
 export default function ProviderSpendPanel({ data, group }) {
+  // Legend click-to-toggle. Keys are namespaced by grouping so the bucket "Other" and an
+  // actual provider of the same name never share a hidden flag.
+  const [hidden, setHidden] = useState({});
   if (!data) return <div style={{ padding: 20 }}>No provider spend data</div>;
   const view = psBuildView(data, group);
   if (!view.rows.length) return <div style={{ padding: 20 }}>No provider spend data for this selection</div>;
-  const maker = data.provider === 'openai' ? 'OpenAI' : 'Anthropic';
+  const hkey = k => `${group}::${k}`;
+  const isHidden = k => !!hidden[hkey(k)];
+  const onLegendClick = e => {
+    const k = e?.dataKey ?? e?.value;
+    if (k != null) setHidden(prev => ({ ...prev, [hkey(k)]: !prev[hkey(k)] }));
+  };
+  const legendFmt = (value, entry) => (isHidden(entry?.dataKey ?? value)
+    ? <span style={{ color: '#aaa', opacity: 0.55 }}>{value}</span>
+    : legendText(value));
+  const isAll = data.provider !== 'openai' && data.provider !== 'anthropic';
+  const maker = data.provider === 'openai' ? 'OpenAI' : data.provider === 'anthropic' ? 'Anthropic' : 'all top-50';
+  const makerModels = isAll ? 'models' : `${maker} models`;
   const cov = data.meta?.coverage || {};
   const lw = data.latest_week;
   const colorFor = (k, i) => (group === 'providers' ? SERIES_COLORS[i % SERIES_COLORS.length] : BUCKET_COLORS[k] || '#95a5a6');
@@ -66,7 +81,7 @@ export default function ProviderSpendPanel({ data, group }) {
   return (
     <div>
       <h3 style={{ margin: '0 0 8px 0' }}>
-        Estimated daily OpenRouter spend on {maker} models by serving provider ({group === 'providers' ? 'actual providers' : 'Together / Groq / Fireworks / Novita / Other'})
+        Estimated daily OpenRouter dollar spend on {maker} models by infrastructure provider ({group === 'providers' ? 'actual providers' : 'Together / Groq / Fireworks / Novita / Other'})
       </h3>
       <ResponsiveContainer width="100%" height={480}>
         <LineChart data={view.rows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
@@ -80,9 +95,9 @@ export default function ProviderSpendPanel({ data, group }) {
             itemSorter={item => -(Number(item.value) || 0)}
             formatter={(value, name) => [usd(value), name]}
           />
-          <Legend formatter={legendText} />
+          <Legend formatter={legendFmt} onClick={onLegendClick} wrapperStyle={{ cursor: 'pointer' }} />
           {view.keys.map((k, i) => (
-            <Line key={k} type="monotone" dataKey={k} name={k} stroke={colorFor(k, i)} strokeWidth={2} dot={false} isAnimationActive={false} />
+            <Line key={k} type="monotone" dataKey={k} name={k} stroke={colorFor(k, i)} strokeWidth={2} dot={false} isAnimationActive={false} hide={isHidden(k)} />
           ))}
         </LineChart>
       </ResponsiveContainer>
@@ -115,12 +130,14 @@ export default function ProviderSpendPanel({ data, group }) {
         {' '}<b>Weighting:</b> neither API reports which provider served the tokens, so each model&apos;s daily tokens are split across its standard endpoints by uptime_last_1d,
         renormalized to sum to 1 per model. Uptime is a reliability proxy, not a traffic share; with most endpoints near 100% this is close to an equal split. Opt-in service tiers (priority, ultrafast, flex) are excluded.
         {' '}Spend = tokens / 1M x (0.75 x prompt $/M + 0.25 x completion $/M), the same 75/25 blend as Estimated Spend; cache, long-context and web-search pricing are ignored.
-        {' '}Coverage: {cov.maker_models_in_top50 ?? 0} of the top {data.meta?.top_n} models by tokens in this window are {maker} models, {cov.maker_models_with_endpoints ?? 0} had endpoint data
-        {covPct != null ? ` (${covPct}% of those models' tokens)` : ''}.
+        {' '}Coverage: {isAll
+          ? `all ${cov.maker_models_in_top50 ?? 0} of the top ${data.meta?.top_n} models by tokens in this window are included, ${cov.maker_models_with_endpoints ?? 0} had endpoint data`
+          : `${cov.maker_models_in_top50 ?? 0} of the top ${data.meta?.top_n} models by tokens in this window are ${maker} models, ${cov.maker_models_with_endpoints ?? 0} had endpoint data`}
+        {covPct != null ? ` (${covPct}% of those models' tokens)` : ''}. The Anthropic and OpenAI options filter the same top-50 set by slug prefix; they do not re-rank.
         {(cov.excluded || []).length > 0 && ` Excluded: ${cov.excluded.map(x => x.rankings_slug).join(', ')}.`}
-        {zeroBuckets.length > 0 && ` In the most recent 7 days, ${zeroBuckets.join(', ')} have zero estimated spend: the endpoints API lists them for none of the covered ${maker} models with tokens in that week.`}
+        {zeroBuckets.length > 0 && ` In the most recent 7 days, ${zeroBuckets.join(', ')} have zero estimated spend: the endpoints API lists them for none of the covered ${makerModels} with tokens in that week.`}
         {' '}The top-50 set is picked over the whole lookback window, so early days on long lookbacks can be near zero when the models used then are no longer in the top 50.
-        {' '}Lines for providers that serve the same models at the same price overlap.</p>
+        {' '}Lines for providers that serve the same models at the same price overlap. Click a legend item to hide or show that line.</p>
 
     </div>
   );
