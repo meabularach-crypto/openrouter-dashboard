@@ -7,6 +7,7 @@ import {
 } from 'recharts';
 import { projectQ4_2026, weeklyToDaily, linearFit } from './q4Projection';
 import DatabricksPanel, { DBX_TABS, DBX_LOOKBACKS, isDbxTab, dbxBuildView, dbxCsvRows } from './DatabricksPanel';
+import ProviderSpendPanel, { PS_LOOKBACKS, psCsvRows } from './ProviderSpendPanel';
 
 const ARR_POINTS = {
   anthropic: [
@@ -685,6 +686,12 @@ export default function Dashboard() {
   const [dbxProvider, setDbxProvider] = useState('all');
   const [dbxLookback, setDbxLookback] = useState(12);
   const [dbxOssMetric, setDbxOssMetric] = useState('token');
+  // OpenRouter Provider Spend sub-tab. Own maker/lookback state so the shared `days`
+  // options on the other OpenRouter tabs are untouched; lookback here is 12/26/52 weeks or since 2025.
+  const [psData, setPsData] = useState(null);
+  const [psProvider, setPsProvider] = useState('anthropic');
+  const [psLookback, setPsLookback] = useState('84');
+  const [psGroup, setPsGroup] = useState('buckets');
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -810,6 +817,28 @@ export default function Dashboard() {
   }, [tab, dbxData]);
 
   useEffect(() => {
+    if (tab !== 'provider-spend') return undefined;
+    let cancelled = false;
+    async function loadPs() {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/provider-spend?provider=${psProvider}&days=${psLookback}`);
+        const json = await res.json();
+        if (json.error) throw new Error(json.error);
+        if (!cancelled) setPsData(json);
+      } catch (e) {
+        if (!cancelled) setError(e.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadPs();
+    return () => { cancelled = true; };
+  }, [tab, psProvider, psLookback]);
+
+  useEffect(() => {
+    if (tab === 'provider-spend') return undefined; // loaded by its own effect above
     if (isDbxTab(tab)) {
       // Databricks tabs load via their own effect; don't run the OpenRouter loader for them.
       if (dbxData) setLoading(false);
@@ -1057,6 +1086,9 @@ export default function Dashboard() {
       const view = dbxBuildView(dbxData, tab, { provider: dbxProvider, lookback: dbxLookback, ossMetric: dbxOssMetric });
       downloadCSV(`databricks_${tab.replace('dbx-', '')}${tab === 'dbx-oss' ? `_${dbxOssMetric}` : ''}${(tab === 'dbx-token' || tab === 'dbx-wallet') ? `_${dbxProvider}` : ''}.csv`, dbxCsvRows(view));
     }
+    else if (tab === 'provider-spend') {
+      downloadCSV(`provider_spend_${psProvider}_${psLookback}_${psGroup}.csv`, psCsvRows(psData, psGroup));
+    }
     else if (tab === 'corr') {
       if (orCorrMode === 'revenue') {
         downloadCSV('correlation_quarterly_revenue.csv', corrRevenuePoints.filter(p => p.provider === provider));
@@ -1150,6 +1182,7 @@ export default function Dashboard() {
             <button style={tabStyle(tab === 'macros')} onClick={() => setTab('macros')}>Macro Categories</button>
             <button style={tabStyle(tab === 'providers')} onClick={() => setTab('providers')}>Providers</button>
             <button style={tabStyle(tab === 'open-weight')} onClick={() => setTab('open-weight')}>Open-Weight Share</button>
+            <button style={tabStyle(tab === 'provider-spend')} onClick={() => setTab('provider-spend')}>Provider Spend</button>
           </>
         )}
         {source === 'ramp' && (
@@ -1203,7 +1236,29 @@ export default function Dashboard() {
         </div>
       )}
 
-      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
+      {tab === 'provider-spend' && (
+        <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+          <label>Provider:&nbsp;
+            <select value={psProvider} onChange={e => setPsProvider(e.target.value)}>
+              <option value="anthropic">Anthropic</option>
+              <option value="openai">OpenAI</option>
+            </select>
+          </label>
+          <label>Lookback:&nbsp;
+            <select value={psLookback} onChange={e => setPsLookback(e.target.value)}>
+              {PS_LOOKBACKS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </label>
+          <label>Group by:&nbsp;
+            <select value={psGroup} onChange={e => setPsGroup(e.target.value)}>
+              <option value="buckets">Together / Groq / Fireworks / Novita / Other</option>
+              <option value="providers">Actual serving providers</option>
+            </select>
+          </label>
+        </div>
+      )}
+
+      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'provider-spend' && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <label>Provider:&nbsp;
             <select value={provider} onChange={e => setProvider(e.target.value)}>
@@ -1364,6 +1419,8 @@ export default function Dashboard() {
 
       {isDbxTab(tab) ? (
         <DatabricksPanel data={dbxData} tab={tab} provider={dbxProvider} lookback={dbxLookback} ossMetric={dbxOssMetric} />
+      ) : tab === 'provider-spend' ? (
+        <ProviderSpendPanel data={psData} group={psGroup} />
       ) : tab === 'categories' ? (
         categoryWeekly.length === 0 ? <div style={{ padding: 20 }}>No category data</div> :
         <ResponsiveContainer width="100%" height={520}>
