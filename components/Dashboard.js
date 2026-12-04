@@ -691,7 +691,7 @@ export default function Dashboard() {
   const [psData, setPsData] = useState(null);
   const [psProvider, setPsProvider] = useState('all');
   const [psLookback, setPsLookback] = useState('84');
-  const [psGroup, setPsGroup] = useState('buckets');
+  const [psGroup, setPsGroup] = useState('makers');
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -1279,8 +1279,8 @@ export default function Dashboard() {
           </label>
           <label>Group by:&nbsp;
             <select value={psGroup} onChange={e => setPsGroup(e.target.value)}>
-              <option value="buckets">Together / Groq / Fireworks / Novita / Other</option>
-              <option value="providers">Actual serving providers</option>
+              <option value="makers">Model maker</option>
+              <option value="models">Model</option>
             </select>
           </label>
         </div>
@@ -1844,7 +1844,8 @@ export default function Dashboard() {
                     <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
                     <YAxis tickFormatter={v => (Number(v) || 0).toFixed(1) + '%'} />
                     <Tooltip formatter={(value) => value != null ? Number(value).toFixed(2) + '%' : '—'} />
-                    <Line type="monotone" dataKey="share" stroke="#2563eb" name="AI share of spend" strokeWidth={2} dot={false} />
+                    <Legend {...chartLegendProps('ramp-ai-share')} />
+                    <Line type="monotone" dataKey="share" stroke="#2563eb" name="AI share of spend" strokeWidth={2} dot={false} hide={isSeriesHidden('ramp-ai-share', 'share')} />
                   </ComposedChart>
                 </ResponsiveContainer>
                 {caption}
@@ -2231,6 +2232,12 @@ export default function Dashboard() {
             )}
           </ComposedChart>
         </ResponsiveContainer>
+      )}
+
+      {(tab === 'spend' || tab === 'consolidated') && (
+        <p style={{ fontSize: 13, color: '#92400e', background: '#fef3c7', border: '1px solid #f59e0b', borderRadius: 6, padding: '8px 10px', marginTop: 8 }}>
+          <b>Methodology note: Ramp blended prices.</b> This tab estimates spend as OpenRouter tokens x Ramp&apos;s blended token price (Ramp AI Index price per million tokens, blended 75% input / 25% output), not OpenRouter list prices. It mixes OpenRouter volumes with Ramp-derived pricing, so it is not comparable with the OpenRouter-only Provider Spend tab, which is a list-price ceiling estimate.
+        </p>
       )}
 
       {!isDbxTab(tab) && <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
