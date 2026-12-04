@@ -64,6 +64,7 @@ const RAMP_TAB_DATASETS = {
   'ramp-ai-share': 'ai-share-of-spend',
   'ramp-token-prices': 'token-prices',
   'ramp-corr': 'anthropic-token-spend-quarterly',
+  'ramp-cross': 'token-spend-index',
 };
 
 function rampDatasetFor(tab, tokenMode = 'share') {
@@ -175,6 +176,49 @@ function mergeDailySpend(volJson, priceJson, provider) {
   }
   merged.forEach((d, i) => { d.trailing28_spend = t28[i]; });
   return merged;
+}
+
+// Cross-Source Comparison: align OpenRouter daily estimated spend (dollars) with
+// Ramp's weekly token-spend index (keyed by week-ending date). One point per
+// Ramp week: Ramp's weekly index vs OpenRouter daily spend summed over the 7
+// days ending on that date (week-ending minus 6 through week-ending).
+function isoAddDays(iso, n) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+function alignCrossSource(orDaily, rampRows, maker) {
+  const spendByDate = {};
+  for (const d of orDaily || []) {
+    if (d && typeof d.date === 'string' && d.spend != null && Number.isFinite(Number(d.spend))) spendByDate[d.date] = Number(d.spend);
+  }
+  const weeks = (rampRows || [])
+    .filter(r => isRampIndexRow(r) && r.maker === maker)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const points = [];
+  const skipped = [];
+  for (const w of weeks) {
+    let sum = 0;
+    let have = 0;
+    for (let i = 0; i < 7; i++) {
+      const v = spendByDate[isoAddDays(w.date, -i)];
+      if (v != null) { sum += v; have += 1; }
+    }
+    if (have < 7) { skipped.push({ date: w.date, days: have }); continue; }
+    points.push({ date: w.date, weekStart: isoAddDays(w.date, -6), orSpend: sum, rampIndex: Number(w.value), id: `${maker}:${w.date}` });
+  }
+  return { points, skipped, rampWeeks: weeks.length };
+}
+
+function formatUsdCompact(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  const a = Math.abs(n);
+  if (a >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+  if (a >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
+  if (a >= 1e3) return '$' + (n / 1e3).toFixed(0) + 'K';
+  return '$' + n.toFixed(0);
 }
 
 function calendarQuarter(date) {
@@ -348,7 +392,7 @@ function Q4ProjectionPanel({ proj, flatRevenueB, growthRevenueB, fitPoints, sour
         <span>Trailing-14-day YoY growth: {pct}</span>
       </div>
       <div style={{ marginTop: 6, color: '#94a3b8', fontSize: 11, lineHeight: 1.4 }}>
-        (a) Flat hold carries the latest daily value through Dec 31. (b) Trailing-2wk growth: g = last 14 days vs the same 14 dates a year earlier; each remaining day = that date&apos;s value one year earlier × (1 + g). Each projected Q4 total is converted to quarterly revenue with the trend line fit on the {fitPoints != null ? fitPoints + ' ' : ''}historical quarterly revenue points only (projected Q4 points are excluded from the fit). Not reported revenue. Recomputed from the loaded data on every load.
+        (a) Flat hold carries the latest daily value through Dec 31. (b) Trailing-2wk growth: g = last 14 days vs the same 14 dates a year earlier; each remaining day = that date's value one year earlier × (1 + g). Each projected Q4 total is converted to quarterly revenue with the trend line fit on the {fitPoints != null ? fitPoints + ' ' : ''}historical quarterly revenue points only (projected Q4 points are excluded from the fit). Not reported revenue. Recomputed from the loaded data on every load.
       </div>
     </div>
   );
@@ -633,6 +677,7 @@ export default function Dashboard() {
   const [rampTrailing28, setRampTrailing28] = useState([]);
   const [rampRevenue, setRampRevenue] = useState([]);
   const [rampWeeklyAnthropic, setRampWeeklyAnthropic] = useState([]);
+  const [crossOrDaily, setCrossOrDaily] = useState({ anthropic: [], openai: [] });
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -658,7 +703,31 @@ export default function Dashboard() {
           }
           return json;
         };
-        if (tab === 'ramp-corr') {
+        if (tab === 'ramp-cross') {
+          // Ramp weekly token-spend index plus OpenRouter daily tokens x prices
+          // for both providers on the full Since Jan 1 2025 window. Lookback and
+          // provider are applied client-side, so toggling them does not refetch.
+          const [rampRes, ...orRes] = await Promise.all([
+            fetch('/api/ramp?dataset=token-spend-index'),
+            fetch('/api/data?provider=anthropic&days=since2025'),
+            fetch('/api/prices?provider=anthropic&days=since2025'),
+            fetch('/api/data?provider=openai&days=since2025'),
+            fetch('/api/prices?provider=openai&days=since2025'),
+          ]);
+          const rampJson = check(await rampRes.json());
+          const [aVol, aPrice, oVol, oPrice] = await Promise.all(orRes.map(r => r.json()));
+          for (const j of [aVol, aPrice, oVol, oPrice]) if (j.error) throw new Error(j.error);
+          if (cancelled) return;
+          setCrossOrDaily({
+            anthropic: mergeDailySpend(aVol, aPrice, 'anthropic'),
+            openai: mergeDailySpend(oVol, oPrice, 'openai'),
+          });
+          setRampData(rampJson.series || []);
+          setRampTrailing28([]);
+          setRampRevenue([]);
+          setRampNote(rampJson.note || '');
+          setRampMeta(rampJson.meta || null);
+        } else if (tab === 'ramp-corr') {
           const [idxRes, trailRes, revRes, weeklyRes] = await Promise.all([
             fetch('/api/ramp?dataset=anthropic-token-spend-quarterly'),
             fetch('/api/ramp?dataset=anthropic-token-spend-trailing28'),
@@ -964,6 +1033,13 @@ export default function Dashboard() {
     else if (tab === 'open-weight') downloadCSV(`open_weight_share_${days}.csv`, openWeightWeekly);
     else if (tab === 'providers') downloadCSV(`providers_${days}d.csv`, providerDaily);
     else if (tab === 'models-by-provider') downloadCSV(`model_mix_${modelByProvider}_${days}d.csv`, modelByProviderDaily);
+    else if (tab === 'ramp-cross') {
+      const al = alignCrossSource(crossOrDaily[provider], rampData, provider);
+      const cutoff = lookbackCutoff(latestSeriesDate(al.points), days);
+      downloadCSV(`cross_source_${provider}_weekly.csv`, al.points.filter(p => !cutoff || p.date >= cutoff).map(p => ({
+        week_ending: p.date, week_start: p.weekStart, openrouter_estimated_spend_usd: p.orSpend, ramp_token_spend_index: p.rampIndex,
+      })));
+    }
     else if (tab === 'ramp-corr') {
       if (rampCorrMode === 'revenue') {
         downloadCSV('ramp_anthropic_corr_revenue.csv', pairRevenueWithQuarterly(rampRevenue, rampData));
@@ -1046,6 +1122,7 @@ export default function Dashboard() {
             <button style={tabStyle(tab === 'ramp-ai-share')} onClick={() => setTab('ramp-ai-share')}>AI Share of Spend</button>
             <button style={tabStyle(tab === 'ramp-token-prices')} onClick={() => setTab('ramp-token-prices')}>Token Prices</button>
             <button style={tabStyle(tab === 'ramp-corr')} onClick={() => setTab('ramp-corr')}>Anthropic Correlation</button>
+            <button style={tabStyle(tab === 'ramp-cross')} onClick={() => setTab('ramp-cross')}>Cross-Source Comparison</button>
           </>
         )}
         <button onClick={handleDownload} style={{ marginLeft: 'auto', padding: '8px 16px', background: '#2563eb', color: '#fff', border: 'none', borderRadius: 6, cursor: 'pointer' }}>
@@ -1150,6 +1227,14 @@ export default function Dashboard() {
 
       {isRampTab(tab) && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+          {tab === 'ramp-cross' && (
+            <label>Provider:&nbsp;
+              <select value={provider} onChange={e => setProvider(e.target.value)}>
+                <option value="anthropic">Anthropic</option>
+                <option value="openai">OpenAI</option>
+              </select>
+            </label>
+          )}
           {tab !== 'ramp-corr' && (
           <label>Lookback:&nbsp;
             <select value={days} onChange={e => setDays(e.target.value)}>
@@ -1305,7 +1390,7 @@ export default function Dashboard() {
         </ResponsiveContainer>
       ) : isRampTab(tab) ? (
         <div>
-          <h3 style={{ margin: '0 0 8px 0' }}>Ramp AI Index — {tab.replace('ramp-', '').replace(/-/g, ' ')}</h3>
+          <h3 style={{ margin: '0 0 8px 0' }}>Ramp AI Index — {tab === 'ramp-cross' ? 'cross-source comparison (OpenRouter vs Ramp)' : tab.replace('ramp-', '').replace(/-/g, ' ')}</h3>
           {rampData.length === 0 ? <div style={{ padding: 20 }}>No Ramp data</div> : (() => {
           const caption = (
             <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
@@ -1403,6 +1488,90 @@ export default function Dashboard() {
                   </ComposedChart>
                 </ResponsiveContainer>
                 {caption}
+              </div>
+            );
+          }
+
+          if (tab === 'ramp-cross') {
+            // Guard: rampData can still hold another tab's rows for one render.
+            if (!(rampData || []).some(isRampIndexRow)) return <div style={{ padding: 20 }}>Loading…</div>;
+            const provLabel = provider === 'openai' ? 'OpenAI' : 'Anthropic';
+            const provColor = provider === 'openai' ? '#3498db' : '#e74c3c';
+            const al = alignCrossSource(crossOrDaily[provider], rampData, provider);
+            if (al.rampWeeks === 0) {
+              return (
+                <div style={{ padding: 20, color: '#cbd5e1' }}>
+                  Ramp's token-spend index has no {provLabel} series, so there is nothing to compare for {provLabel}. Switch the provider to see the other company.
+                </div>
+              );
+            }
+            if (!al.points.length) {
+              return <div style={{ padding: 20, color: '#cbd5e1' }}>No overlapping weeks between OpenRouter daily spend and Ramp's weekly index for {provLabel}.</div>;
+            }
+            const latestMatched = latestSeriesDate(al.points);
+            const cutoff = lookbackCutoff(latestMatched, days);
+            const pts = al.points.filter(p => !cutoff || p.date >= cutoff);
+            if (!pts.length) return <div style={{ padding: 20, color: '#cbd5e1' }}>No matched weeks in this lookback window.</div>;
+            const skippedInWindow = al.skipped.filter(s => !cutoff || s.date >= cutoff);
+            const rVal = formatCorrR(pearsonR(pts, 'orSpend', 'rampIndex'));
+            const trend = scatterTrend(pts, 'orSpend', 'rampIndex', 'rampIndex');
+            const axisTick = { fill: '#cbd5e1', fontSize: 12 };
+            const gridStroke = '#334155';
+            const tipStyle = { background: '#0f172a', border: '1px solid #475569', color: '#e2e8f0' };
+            const orLabel = 'OpenRouter estimated spend, weekly sum ($)';
+            const rampLabel = 'Ramp token-spend index (weekly, not dollars)';
+            const scatterTip = ({ active, payload }) => {
+              const p = active && payload && payload[0] && payload[0].payload;
+              if (!p || !p.date) return null;
+              return (
+                <div style={{ ...tipStyle, padding: '8px 10px', fontSize: 12 }}>
+                  <div>Week {p.weekStart} to {p.date}</div>
+                  <div>OpenRouter est. spend: {formatUsd(p.orSpend)}</div>
+                  <div>Ramp index: {Number(p.rampIndex).toFixed(2)}</div>
+                </div>
+              );
+            };
+            return (
+              <div>
+                <h4 style={{ margin: '12px 0 4px 0' }}>{provLabel}: OpenRouter spend vs Ramp index, one point per Ramp week</h4>
+                <ResponsiveContainer width="100%" height={420}>
+                  <ScatterChart margin={{ top: 10, right: 30, left: 20, bottom: 10 }}>
+                    <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" />
+                    <XAxis type="number" dataKey="orSpend" name={orLabel} tick={axisTick} stroke="#94a3b8" tickFormatter={formatUsdCompact} domain={['auto', 'auto']} height={56}
+                      label={{ value: orLabel, position: 'insideBottom', offset: 0, fill: '#cbd5e1', fontSize: 12 }} />
+                    <YAxis type="number" dataKey="rampIndex" name={rampLabel} tick={axisTick} stroke="#94a3b8" tickFormatter={v => Number(v).toFixed(1)} domain={['auto', 'auto']}
+                      label={{ value: rampLabel, angle: -90, position: 'insideLeft', offset: 0, style: { textAnchor: 'middle' }, fill: '#cbd5e1', fontSize: 12 }} />
+                    <Tooltip content={scatterTip} />
+                    <Legend verticalAlign="top" />
+                    <Scatter name={`${provLabel} (weekly)`} data={pts} fill={provColor} isAnimationActive={false} />
+                    {trend.length === 2 && (
+                      <Scatter name="Trend" data={trend} line={{ stroke: '#94a3b8', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#94a3b8" isAnimationActive={false} />
+                    )}
+                  </ScatterChart>
+                </ResponsiveContainer>
+
+                <h4 style={{ margin: '16px 0 4px 0' }}>{provLabel}: both series over time (dual axis)</h4>
+                <ResponsiveContainer width="100%" height={420}>
+                  <ComposedChart data={pts} margin={{ top: 10, right: 30, left: 20, bottom: 60 }}>
+                    <CartesianGrid stroke={gridStroke} strokeDasharray="3 3" />
+                    <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} tick={axisTick} stroke="#94a3b8" />
+                    <YAxis yAxisId="left" tick={axisTick} stroke="#94a3b8" tickFormatter={formatUsdCompact} domain={['auto', 'auto']}
+                      label={{ value: 'OpenRouter est. spend, weekly sum ($)', angle: -90, position: 'insideLeft', offset: -5, style: { textAnchor: 'middle' }, fill: '#cbd5e1', fontSize: 12 }} />
+                    <YAxis yAxisId="right" orientation="right" tick={axisTick} stroke="#94a3b8" tickFormatter={v => Number(v).toFixed(1)} domain={['auto', 'auto']}
+                      label={{ value: 'Ramp token-spend index', angle: 90, position: 'insideRight', offset: 0, style: { textAnchor: 'middle' }, fill: '#cbd5e1', fontSize: 12 }} />
+                    <Tooltip contentStyle={tipStyle} labelStyle={{ color: '#e2e8f0' }} formatter={(value, name) => name === 'orSpend' ? [formatUsd(value), 'OpenRouter est. spend (left, $)'] : [Number(value).toFixed(2), 'Ramp index (right)']} labelFormatter={l => `Week ending ${l}`} />
+                    <Legend />
+                    <Line yAxisId="left" type="monotone" dataKey="orSpend" name="OpenRouter est. spend, weekly ($, left axis)" stroke="#8884d8" strokeWidth={2} dot={{ r: 2 }} connectNulls isAnimationActive={false} />
+                    <Line yAxisId="right" type="monotone" dataKey="rampIndex" name="Ramp token-spend index (right axis)" stroke="#f39c12" strokeWidth={2} dot={{ r: 2 }} connectNulls isAnimationActive={false} />
+                  </ComposedChart>
+                </ResponsiveContainer>
+
+                <p style={{ fontSize: 13, color: '#94a3b8', marginTop: 8 }}>
+                  Alignment: Ramp's token-spend index is weekly, keyed by week-ending date. OpenRouter is daily, so each point pairs Ramp's index for a week with OpenRouter's estimated daily spend (tokens × blended price) summed over the same 7 days (week-ending date minus 6 through week-ending date). Single OpenRouter days are never plotted against a weekly index. OpenRouter spend is in dollars; the Ramp series is an index, not dollars, so each series has its own axis.
+                  {' '}{pts.length} matched weeks, {pts[0].date} to {pts[pts.length - 1].date}.{rVal ? ` r = ${rVal}.` : ''}
+                  {' '}Lookback is measured from the latest matched week ({latestMatched}); OpenRouter days past that date are not used because Ramp has no later week.
+                  {skippedInWindow.length > 0 ? ` ${skippedInWindow.length} Ramp week(s) skipped for missing OpenRouter days: ${skippedInWindow.map(s => `${s.date} (${s.days}/7)`).join(', ')}.` : ' All 7 OpenRouter days were present for every plotted week.'}
+                </p>
               </div>
             );
           }
