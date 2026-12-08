@@ -33,6 +33,67 @@ const ARR_POINTS = {
   ],
 };
 
+// OpenAI quarterly revenue ESTIMATES for the OpenRouter Correlation tab,
+// Quarterly revenue mode. Hard-coded third-party / press figures, not official
+// reported numbers; replace each one with official reported revenue when
+// available. Stored in $B (revenue_usd_b), the same unit as
+// data/ramp/anthropic_quarterly_revenue.json, because the Y-axis reads $B.
+// Quarter end, revenue, source:
+//   2023-03-31   $100M   The Latent estimate
+//   2023-06-30   $180M   The Latent estimate
+//   2023-09-30   $270M   The Latent estimate
+//   2023-12-31   $420M   The Latent estimate
+//   2024-03-31   $580M   The Latent estimate
+//   2024-06-30   $820M   The Latent estimate
+//   2024-09-30  $1,040M  The Latent estimate
+//   2024-12-31  $1,260M  The Latent estimate
+//   2025-03-31  $1,900M  The Latent estimate
+//   2025-06-30  $2,400M  The Latent estimate
+//   2025-09-30  $3,800M  Danske estimate
+//   2025-12-31  $4,900M  Danske estimate
+//   2026-03-31  $5,700M  Press / investor figure
+//   2026-06-30  $6,700M  Press / investor figure
+//   2026-09-30 $10,000M  CFO interview
+const OPENAI_QUARTERLY_REVENUE_ESTIMATES = [
+  { quarter: '2023-Q1', revenue_usd_b: 0.1, source: 'The Latent estimate' },
+  { quarter: '2023-Q2', revenue_usd_b: 0.18, source: 'The Latent estimate' },
+  { quarter: '2023-Q3', revenue_usd_b: 0.27, source: 'The Latent estimate' },
+  { quarter: '2023-Q4', revenue_usd_b: 0.42, source: 'The Latent estimate' },
+  { quarter: '2024-Q1', revenue_usd_b: 0.58, source: 'The Latent estimate' },
+  { quarter: '2024-Q2', revenue_usd_b: 0.82, source: 'The Latent estimate' },
+  { quarter: '2024-Q3', revenue_usd_b: 1.04, source: 'The Latent estimate' },
+  { quarter: '2024-Q4', revenue_usd_b: 1.26, source: 'The Latent estimate' },
+  { quarter: '2025-Q1', revenue_usd_b: 1.9, source: 'The Latent estimate' },
+  { quarter: '2025-Q2', revenue_usd_b: 2.4, source: 'The Latent estimate' },
+  { quarter: '2025-Q3', revenue_usd_b: 3.8, source: 'Danske estimate' },
+  { quarter: '2025-Q4', revenue_usd_b: 4.9, source: 'Danske estimate' },
+  { quarter: '2026-Q1', revenue_usd_b: 5.7, source: 'Press / investor figure' },
+  { quarter: '2026-Q2', revenue_usd_b: 6.7, source: 'Press / investor figure' },
+  { quarter: '2026-Q3', revenue_usd_b: 10.0, source: 'CFO interview' },
+];
+
+// Pairs OpenAI quarterly revenue estimates with OpenAI quarterly OpenRouter
+// spend (sum of daily estimated spend in the quarter). Quarters without spend
+// data are dropped, same as the Anthropic pairing.
+function pairOpenAiQuarterlyRevenue(openaiQuarterSpend) {
+  const points = [];
+  for (const r of OPENAI_QUARTERLY_REVENUE_ESTIMATES) {
+    const q = (openaiQuarterSpend || {})[r.quarter];
+    if (!q) continue;
+    points.push({
+      quarter: r.quarter,
+      provider: 'openai',
+      spend: q.spend,
+      days: q.days,
+      revenue: Number(r.revenue_usd_b),
+      estimate: true,
+      source: r.source,
+      id: `openai:${r.quarter}`,
+    });
+  }
+  return points.sort((a, b) => a.quarter.localeCompare(b.quarter));
+}
+
 const MODEL_COLORS = [
   '#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6',
   '#1abc9c', '#e67e22', '#34495e', '#95a5a6', '#d35400',
@@ -1080,6 +1141,8 @@ export default function Dashboard() {
   };
   const corrRevenuePoints = pairQuarterlyRevenue(corrRevenue, corrQuarterSpend)
     .filter(p => !hiddenPoints.has(p.id));
+  const orOpenaiRevenuePoints = pairOpenAiQuarterlyRevenue(sumSpendByQuarter(corrSpend.openai))
+    .filter(p => !hiddenPoints.has(p.id));
 
   const handlePointClick = (point) => {
     if (!point || !point.id) return;
@@ -1101,7 +1164,7 @@ export default function Dashboard() {
     }
     else if (tab === 'corr') {
       if (orCorrMode === 'revenue') {
-        downloadCSV('correlation_quarterly_revenue.csv', corrRevenuePoints.filter(p => p.provider === provider));
+        downloadCSV('correlation_quarterly_revenue.csv', provider === 'openai' ? orOpenaiRevenuePoints : corrRevenuePoints.filter(p => p.provider === provider));
       } else {
         downloadCSV('correlation_arr.csv', corrArrByProvider[provider] || []);
       }
@@ -2081,15 +2144,8 @@ export default function Dashboard() {
           const isRevenue = orCorrMode === 'revenue';
           const color = provider === 'openai' ? '#3498db' : '#e74c3c';
           const label = provider === 'openai' ? 'OpenAI' : 'Anthropic';
-          if (isRevenue && provider === 'openai') {
-            return (
-              <div style={{ padding: 20, fontSize: 14, color: '#333' }}>
-                OpenAI quarterly revenue is not in the dashboard, so there are no points to plot in Quarterly revenue mode. Switch the provider to Anthropic, or switch back to ARR mode to see OpenAI.
-              </div>
-            );
-          }
           const points = isRevenue
-            ? corrRevenuePoints.filter(p => p.provider === 'anthropic')
+            ? (provider === 'openai' ? orOpenaiRevenuePoints : corrRevenuePoints.filter(p => p.provider === 'anthropic'))
             : (corrArrByProvider[provider] || []);
           const yKey = isRevenue ? 'revenue' : 'arr';
           const xLabel = isRevenue ? 'Quarterly OpenRouter spend (sum of daily spend)' : '28-day trailing spend';
@@ -2106,13 +2162,21 @@ export default function Dashboard() {
             : [];
           // Use yKey as the trend output field so the line shares the YAxis dataKey
           // (arr or revenue), matching the Ramp Anthropic Correlation chart.
-          const trend = isRevenue && orFit
-            ? trendFromFit(orFit, 'spend', yKey, points.map(p => p.spend))
+          // Trend line: fit on the displayed provider's historical quarterly
+          // points only (projected Q4 markers are separate and never in the fit).
+          // Anthropic keeps orRevFit, which also converts the Q4 projection panel.
+          const trendRevFit = isRevenue
+            ? (provider === 'openai' ? linearFit(points, 'spend', 'revenue') : orRevFit)
+            : null;
+          const trend = isRevenue && trendRevFit
+            ? trendFromFit(trendRevFit, 'spend', yKey, points.map(p => p.spend))
             : scatterTrend(points, 'spend', yKey, yKey);
           const rVal = formatCorrR(pearsonR(points, 'spend', yKey));
           const rText = points.length ? `${label} n = ${points.length}${rVal ? `, r = ${rVal}` : ''}` : '';
           const caption = isRevenue
-            ? `X-axis is the sum of daily estimated OpenRouter spend within each calendar quarter (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec). Y-axis is GAAP quarterly revenue, the same Anthropic figures used on the Ramp Anthropic Correlation tab (Form 424B4 filed Nov 19, 2026 and S-1/A filed Nov 2, 2026). 2026-Q4 is omitted because it has no reported revenue.${rText ? ` ${rText}.` : ''}`
+            ? (provider === 'openai'
+              ? `X-axis is the sum of daily estimated OpenRouter spend within each calendar quarter (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec). Y-axis is estimated OpenAI quarterly revenue from hard-coded third-party and press figures (The Latent estimates for 2023-Q1 to 2025-Q2, Danske estimates for 2025-Q3 and 2025-Q4, press / investor figures for 2026-Q1 and 2026-Q2, CFO interview for 2026-Q3), to be replaced by official reported numbers when available. Quarters without OpenRouter spend data are omitted (the OpenRouter series starts Jan 1, 2025), as is 2026-Q4, which has no revenue figure.${rText ? ` ${rText}.` : ''}`
+              : `X-axis is the sum of daily estimated OpenRouter spend within each calendar quarter (Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec). Y-axis is GAAP quarterly revenue, the same Anthropic figures used on the Ramp Anthropic Correlation tab (Form 424B4 filed Nov 19, 2026 and S-1/A filed Nov 2, 2026). 2026-Q4 is omitted because it has no reported revenue.${rText ? ` ${rText}.` : ''}`)
             : `X-axis is the trailing 28-day average daily estimated OpenRouter spend nearest each ARR date. Y-axis is hard-coded reported ARR.${rText ? ` ${rText}.` : ''}`;
           if (!points.length) {
             return <div style={{ padding: 20 }}>No matched points for this mode.</div>;
@@ -2143,6 +2207,8 @@ export default function Dashboard() {
                           <div>{xLabel}: {'$' + (Number(row.spend) / 1e6).toFixed(2) + 'M'}</div>
                           <div>{isRevenue ? `${row.projected ? 'Implied revenue (trend line)' : 'Quarterly revenue'}: $${Number(row.revenue).toFixed(3)}B` : `ARR: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
                           {!isRevenue && row.unverified && <div>Unverified: news report, Dec 3, 2026</div>}
+                          {isRevenue && row.estimate && <div>Estimate, not official reported revenue</div>}
+                          {isRevenue && row.source && <div>Source: {row.source}</div>}
                         </div>
                       );
                     }}
