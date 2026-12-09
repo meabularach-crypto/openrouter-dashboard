@@ -1,4 +1,7 @@
 import { NextResponse } from 'next/server';
+import {
+  RANKINGS, MODELS, PROMPT_SHARE, loadModelsIndex, priceModels,
+} from '../../../lib/openrouterListPrice';
 
 // OpenRouter "Provider Spend" tab: a LIST-PRICE CEILING ESTIMATE of daily dollar spend on
 // OpenRouter models. It uses OpenRouter data only. No Ramp prices are used anywhere here.
@@ -53,11 +56,7 @@ import { NextResponse } from 'next/server';
 //   OpenAI, Anthropic, Xiaomi, Nvidia, Google, Stealth, Minimax, Other, plus Total.
 // - daily_by_model: top models plus "All other models", plus Total.
 
-const RANKINGS = 'https://openrouter.ai/api/v1/datasets/rankings-daily';
-const MODELS = 'https://openrouter.ai/api/v1/models';
-const ENDPOINTS = id => `https://openrouter.ai/api/v1/models/${id}/endpoints`;
 const TOP_N = 50;
-const PROMPT_SHARE = 0.75;
 const TOP_MODEL_SERIES = 8;
 // Fixed maker buckets, in display order. Colors on the chart follow this order.
 const MAKERS = ['DeepSeek', 'Tencent', 'ZAI', 'OpenAI', 'Anthropic', 'Xiaomi', 'Nvidia', 'Google', 'Stealth', 'Minimax', 'Other'];
@@ -89,47 +88,15 @@ function makerOf(slug, name) {
   return MAKER_BY_PREFIX[prefix] || 'Other';
 }
 
-function perM(x) {
-  if (x == null || x === '') return null;
-  const n = Number(x);
-  return Number.isFinite(n) && n >= 0 ? n * 1e6 : null;
-}
-
 function round(n, d = 2) {
   const f = 10 ** d;
   return Math.round(n * f) / f;
-}
-
-function median(xs) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
 function addDays(dateStr, n) {
   const d = new Date(`${dateStr}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
   return d.toISOString().slice(0, 10);
-}
-
-// Median prompt and completion list price ($ per 1M tokens) across a model's endpoints.
-function medianPrices(endpoints) {
-  const priced = endpoints
-    .map(ep => ({
-      prompt: perM(ep.pricing?.prompt),
-      completion: perM(ep.pricing?.completion),
-      tiered: !!ep.service_tier,
-    }))
-    .filter(e => e.prompt != null && e.completion != null);
-  const standard = priced.filter(e => !e.tiered);
-  const used = standard.length ? standard : priced;
-  if (!used.length) return null;
-  return {
-    prompt_per_m: median(used.map(e => e.prompt)),
-    completion_per_m: median(used.map(e => e.completion)),
-    endpoints_used: used.length,
-  };
 }
 
 export async function GET(req) {
@@ -197,70 +164,14 @@ export async function GET(req) {
     const top50 = allRanked.slice(0, TOP_N);
     const selected = prefix ? allRanked.filter(m => m.slug.startsWith(prefix)) : allRanked;
 
-    // 2. Models API: slug mapping plus fallback list prices.
-    const slugToModel = {};
-    const modelsRes = await fetch(MODELS, { next: { revalidate: 3600 } });
-    if (modelsRes.ok) {
-      const mj = await modelsRes.json();
-      for (const m of mj.data || []) {
-        if (!m.id || m.id.includes(':')) continue;
-        const canon = String(m.canonical_slug || '').toLowerCase();
-        if (canon && !slugToModel[canon]) slugToModel[canon] = m;
-        if (!slugToModel[m.id.toLowerCase()]) slugToModel[m.id.toLowerCase()] = m;
-      }
-    } else {
-      console.warn(`OpenRouter models ${modelsRes.status}`);
-    }
-
-    // 3. Per-model endpoints (public, no key): median list price across infrastructure providers.
+    // 2 + 3. Models API mapping and median list price across infrastructure providers
+    // (shared with /api/open-weight, see lib/openrouterListPrice.js).
     const pricesFetchedAt = new Date().toISOString();
-    const priceModel = async m => {
-      const meta = slugToModel[m.slug];
-      const id = meta?.id || null;
-      let med = null;
-      let reason = null;
-      if (id) {
-        try {
-          const res = await fetch(ENDPOINTS(id), { next: { revalidate: 3600 } });
-          if (res.ok) {
-            const ej = await res.json();
-            med = medianPrices(ej?.data?.endpoints || []);
-          } else {
-            console.warn(`OpenRouter endpoints ${res.status} for ${id}`);
-          }
-        } catch (e) {
-          console.warn(`OpenRouter endpoints fetch failed for ${id}: ${e.message}`);
-        }
-      }
-      let source = 'endpoints_median';
-      if (!med && meta) {
-        const p = perM(meta.pricing?.prompt);
-        const c = perM(meta.pricing?.completion);
-        if (p != null && c != null) {
-          med = { prompt_per_m: p, completion_per_m: c, endpoints_used: 0 };
-          source = 'models_api';
-        }
-      }
-      if (!med) reason = id ? 'no priced endpoints and no Models API price' : 'no Models API match for this rankings slug';
-      const displayName = meta?.name || m.slug;
-      return {
-        ...m,
-        id,
-        name: displayName,
-        maker: makerOf(m.slug, displayName),
-        price_source: med ? source : null,
-        prompt_per_m: med ? med.prompt_per_m : null,
-        completion_per_m: med ? med.completion_per_m : null,
-        endpoints_used: med ? med.endpoints_used : 0,
-        blended_per_m: med ? PROMPT_SHARE * med.prompt_per_m + (1 - PROMPT_SHARE) * med.completion_per_m : null,
-        reason,
-      };
-    };
-    // Batches of 10 keep the all-models view (up to 50 calls) polite.
-    const priced = [];
-    for (let i = 0; i < selected.length; i += 10) {
-      priced.push(...await Promise.all(selected.slice(i, i + 10).map(priceModel)));
-    }
+    const slugToModel = await loadModelsIndex();
+    const priced = (await priceModels(selected, slugToModel)).map(m => ({
+      ...m,
+      maker: makerOf(m.slug, m.name),
+    }));
     const covered = priced.filter(m => m.blended_per_m != null);
     const excluded = priced.filter(m => m.blended_per_m == null);
 

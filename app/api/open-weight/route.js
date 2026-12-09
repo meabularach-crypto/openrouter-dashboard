@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { PROMPT_SHARE, loadModelsIndex, priceModels } from '../../../lib/openrouterListPrice';
 
 const OPENROUTER_BASE = 'https://openrouter.ai/api/v1/datasets/rankings-daily';
 
@@ -13,6 +14,25 @@ const OPEN_PROVIDERS = [
 ];
 
 const OPEN_SET = new Set(OPEN_PROVIDERS);
+
+// Closed-weight labs for the estimated spend share view.
+const CLOSED_PROVIDERS = ['anthropic', 'openai', 'google'];
+const CLOSED_SET = new Set(CLOSED_PROVIDERS);
+
+// Buckets for the open-weight vs closed comparison (token share and est. spend share):
+//   Open-weight = the existing open-weight provider list above (deepseek, z-ai, moonshotai,
+//                 qwen, x-ai, minimax), unchanged.
+//   Closed      = anthropic, openai, google (by slug prefix, so OpenAI's open-weight gpt-oss
+//                 and Google's open Gemma models count as Closed, per Mario's grouping).
+//   Other       = every other maker (tencent, nvidia, xiaomi, meta, stealth, ...) and the
+//                 aggregate "other" rankings row. Shown as its own series, never dropped.
+const GROUPS = ['Open-weight', 'Closed', 'Other'];
+
+function groupOf(prefix) {
+  if (OPEN_SET.has(prefix)) return 'Open-weight';
+  if (CLOSED_SET.has(prefix)) return 'Closed';
+  return 'Other';
+}
 
 function getWeekKey(dateStr) {
   const d = new Date(dateStr + 'T00:00:00Z');
@@ -95,14 +115,108 @@ export async function GET(req) {
         return out;
       });
 
+    // ---- Estimated spend share (list-price ceiling), OpenRouter pricing only ----
+    // Same methodology as /api/provider-spend (shared lib/openrouterListPrice.js): each
+    // model's daily tokens x its median prompt/completion list price across hosting
+    // providers, 75/25 prompt/completion split, today's prices applied to every day.
+    const tokensByModelDate = {};
+    const modelTotals = {};
+    for (const row of allRows) {
+      const raw = String(row.model_permaslug || '').toLowerCase();
+      const date = (row.date || '').slice(0, 10);
+      const tokens = Number(row.total_tokens) || 0;
+      if (!date || !tokens) continue;
+      // Variant suffixes such as ":free" are folded into the base model (priced at the paid rate).
+      const slug = raw.replace(/:[^/]+$/, '') || 'other';
+      modelTotals[slug] = (modelTotals[slug] || 0) + tokens;
+      if (!tokensByModelDate[slug]) tokensByModelDate[slug] = {};
+      tokensByModelDate[slug][date] = (tokensByModelDate[slug][date] || 0) + tokens;
+    }
+    const pricesFetchedAt = new Date().toISOString();
+    const slugToModel = await loadModelsIndex();
+    const priced = await priceModels(
+      Object.entries(modelTotals).map(([slug, tokens]) => ({ slug, tokens })),
+      slugToModel,
+    );
+    const prefixOf = slug => (slug === 'other' || !slug.includes('/') ? 'other' : slug.split('/')[0]);
+    for (const m of priced) {
+      m.prefix = prefixOf(m.slug);
+      m.group = groupOf(m.prefix);
+    }
+    const priceBySlug = Object.fromEntries(priced.map(m => [m.slug, m]));
+
+    const byWeekGroup = {};
+    const ensure = week => {
+      if (!byWeekGroup[week]) {
+        byWeekGroup[week] = Object.fromEntries(GROUPS.map(g => [g, { tokens: 0, usd: 0, unpriced_tokens: 0 }]));
+      }
+      return byWeekGroup[week];
+    };
+    for (const [slug, byDate] of Object.entries(tokensByModelDate)) {
+      const m = priceBySlug[slug];
+      for (const [date, tokens] of Object.entries(byDate)) {
+        const cell = ensure(getWeekKey(date))[m.group];
+        cell.tokens += tokens;
+        if (m.blended_per_m != null) cell.usd += (tokens / 1e6) * m.blended_per_m;
+        else cell.unpriced_tokens += tokens;
+      }
+    }
+    const pct = (a, b) => (b > 0 ? (a / b) * 100 : 0);
+    const splitWeekly = Object.keys(byWeekGroup).sort().map(week => {
+      const g = byWeekGroup[week];
+      const tokTotal = GROUPS.reduce((s, k) => s + g[k].tokens, 0);
+      const usdTotal = GROUPS.reduce((s, k) => s + g[k].usd, 0);
+      const row = { week };
+      for (const k of GROUPS) {
+        row[`token_${k}`] = pct(g[k].tokens, tokTotal);
+        row[`spend_${k}`] = pct(g[k].usd, usdTotal);
+      }
+      return row;
+    });
+
+    const summarize = models => {
+      const out = Object.fromEntries(GROUPS.map(g => [g, { tokens: 0, usd: 0, unpriced_tokens: 0, models: 0, unpriced_models: 0 }]));
+      for (const m of models) {
+        const o = out[m.group];
+        o.models += 1;
+        o.tokens += m.tokens;
+        if (m.blended_per_m != null) o.usd += (m.tokens / 1e6) * m.blended_per_m;
+        else { o.unpriced_tokens += m.tokens; o.unpriced_models += 1; }
+      }
+      const tokTotal = GROUPS.reduce((s, k) => s + out[k].tokens, 0);
+      const usdTotal = GROUPS.reduce((s, k) => s + out[k].usd, 0);
+      return GROUPS.map(k => ({
+        group: k,
+        models: out[k].models,
+        tokens: out[k].tokens,
+        token_share: pct(out[k].tokens, tokTotal),
+        est_spend_usd: Math.round(out[k].usd * 100) / 100,
+        spend_share: pct(out[k].usd, usdTotal),
+        unpriced_models: out[k].unpriced_models,
+        unpriced_tokens: out[k].unpriced_tokens,
+        unpriced_share_of_group_tokens: pct(out[k].unpriced_tokens, out[k].tokens),
+      }));
+    };
+    const windowSummary = summarize(priced);
+
     return NextResponse.json({
       weekly,
       providers: OPEN_PROVIDERS,
+      split_weekly: splitWeekly,
+      split_groups: GROUPS,
+      window_summary: windowSummary,
+      unpriced_models: priced.filter(m => m.blended_per_m == null).map(m => ({
+        slug: m.slug, group: m.group, tokens: m.tokens, reason: m.reason,
+      })),
       meta: {
         start: windows[0].start,
         end: endStr,
         days: isSince2025 ? 'since2025' : daysParam,
         note: 'Open-weight share of total token volume (proxy for spend). Providers: deepseek, z-ai, moonshotai, qwen, x-ai, minimax.',
+        spend_label: 'estimated list-price ceiling',
+        spend_groups: 'Open-weight = deepseek, z-ai, moonshotai, qwen, x-ai, minimax. Closed = anthropic, openai, google. Other = all remaining makers plus the aggregate "other" rankings row.',
+        spend_formula: `tokens / 1e6 * (${PROMPT_SHARE} * median prompt $/M + ${1 - PROMPT_SHARE} * median completion $/M), median across a model's hosting providers (endpoints API)`,
+        prices_fetched_at: pricesFetchedAt,
         fetchedAt: new Date().toISOString(),
       },
     });
