@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import {
   ComposedChart, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-  ScatterChart, Scatter, ZAxis, BarChart, AreaChart, Area, LabelList,
+  ScatterChart, Scatter, ZAxis, BarChart, AreaChart, Area, LabelList, ReferenceDot,
 } from 'recharts';
 import { projectQ4_2026, weeklyToDaily, linearFit } from './q4Projection';
 import DatabricksPanel, { DBX_TABS, DBX_LOOKBACKS, isDbxTab, dbxBuildView, dbxCsvRows } from './DatabricksPanel';
@@ -100,8 +100,13 @@ const MODEL_COLORS = [
   '#16a085', '#8e44ad',
 ];
 
-const OW_GROUPS = ['Open-weight', 'Closed', 'Other'];
-const OW_GROUP_COLORS = { 'Open-weight': '#2ecc71', Closed: '#9b59b6', Other: '#95a5a6' };
+// Open-Weight Share (State of AI 2026 Fig. IV.1 style): two stacked bands.
+const OW_OPEN_COLOR = '#8b5cf6';
+const OW_CLOSED_COLOR = '#d1d5db';
+const OW_LAB_COLORS = {
+  DeepSeek: '#4f46e5', 'Z.ai': '#0ea5e9', Moonshot: '#14b8a6', Qwen: '#f59e0b', MiniMax: '#ef4444',
+  Tencent: '#22c55e', NVIDIA: '#76b900', Xiaomi: '#f97316', 'Other open': '#a78bfa',
+};
 const owCell = { padding: '4px 10px', borderBottom: '1px solid #ccc', textAlign: 'left' };
 const owNum = { ...owCell, textAlign: 'right' };
 
@@ -720,14 +725,14 @@ export default function Dashboard() {
   const [categoryKeys, setCategoryKeys] = useState([]);
   const [macroWeekly, setMacroWeekly] = useState([]);
   const [macroKeys, setMacroKeys] = useState([]);
-  const [openWeightWeekly, setOpenWeightWeekly] = useState([]);
-  const [openWeightKeys, setOpenWeightKeys] = useState([]);
+  const [owWeekly, setOwWeekly] = useState([]);
+  const [owLabs, setOwLabs] = useState([]);
+  const [owLabsWeekly, setOwLabsWeekly] = useState([]);
+  const [owExcl, setOwExcl] = useState(null);
   // Open-Weight Share tab: 'token' (existing per-provider token share) or 'spend'
   // (estimated list-price ceiling spend share, Open-weight vs Closed vs Other).
   const [owMetric, setOwMetric] = useState('token');
-  const [owSplitWeekly, setOwSplitWeekly] = useState([]);
   const [owSummary, setOwSummary] = useState([]);
-  const [owUnpriced, setOwUnpriced] = useState([]);
   const [providerDaily, setProviderDaily] = useState([]);
   const [providerKeys, setProviderKeys] = useState([]);
   const [modelByProviderDaily, setModelByProviderDaily] = useState([]);
@@ -975,16 +980,11 @@ export default function Dashboard() {
           const json = await res.json();
           if (cancelled) return;
           if (json.error) throw new Error(json.error);
-          setOpenWeightWeekly(json.weekly || []);
-          setOpenWeightKeys(json.providers || []);
-          setOwSplitWeekly(json.split_weekly || []);
+          setOwWeekly(json.weekly || []);
+          setOwLabs(json.labs || []);
+          setOwLabsWeekly(json.labs_weekly || []);
           setOwSummary(json.window_summary || []);
-          setOwUnpriced(json.unpriced_models || []);
-          setVisible(prev => {
-            const next = { ...prev };
-            (json.providers || []).forEach(p => { if (next[p] === undefined) next[p] = true; });
-            return next;
-          });
+          setOwExcl(json.exclusions || null);
         } else if (tab === 'providers') {
           const res = await fetch(`/api/providers?days=${days}&top=10`);
           const json = await res.json();
@@ -1187,7 +1187,7 @@ export default function Dashboard() {
     else if (tab === 'models') downloadCSV(`model_mix_${provider}_${days}d.csv`, modelDaily);
     else if (tab === 'categories') downloadCSV(`categories_${days}d.csv`, categoryWeekly);
     else if (tab === 'macros') downloadCSV(`macro_categories_${days}d.csv`, macroWeekly);
-    else if (tab === 'open-weight') downloadCSV(`open_weight_${owMetric === 'spend' ? 'est_spend' : 'token'}_share_${days}.csv`, owMetric === 'spend' ? owSplitWeekly : openWeightWeekly);
+    else if (tab === 'open-weight') downloadCSV(`open_weight_${owMetric === 'spend' ? 'est_spend' : 'token'}_share_${days}.csv`, owWeekly.map(r => ({ week: r.week, days_in_week: r.days, open_weight_pct: owMetric === 'spend' ? r.spend_open : r.token_open, closed_pct: owMetric === 'spend' ? r.spend_closed : r.token_closed, ...Object.fromEntries(owLabs.map(l => [`open_mix_${l}_pct`, (owLabsWeekly.find(x => x.week === r.week) || {})[`${owMetric === 'spend' ? 'spend' : 'token'}_${l}`]])) })));
     else if (tab === 'providers') downloadCSV(`providers_${days}d.csv`, providerDaily);
     else if (tab === 'models-by-provider') downloadCSV(`model_mix_${modelByProvider}_${days}d.csv`, modelByProviderDaily);
     else if (tab === 'ramp-cross') {
@@ -1595,21 +1595,22 @@ export default function Dashboard() {
           );
         })()
       ) : tab === 'open-weight' ? (
-        openWeightWeekly.length === 0 ? <div style={{ padding: 20 }}>No open-weight data</div> : (() => {
+        owWeekly.length === 0 ? <div style={{ padding: 20 }}>No open-weight data</div> : (() => {
           const spendMode = owMetric === 'spend';
-          const splitRows = owSplitWeekly.map(r => {
-            const out = { week: r.week };
-            for (const g of OW_GROUPS) out[g] = Number(spendMode ? r[`spend_${g}`] : r[`token_${g}`]) || 0;
-            return out;
-          });
-          const spendLegend = OW_GROUPS.map(g => ({
-            value: g === 'Closed' ? 'Closed (Anthropic, OpenAI, Google)' : g === 'Other' ? 'Other (all remaining makers)' : 'Open-weight',
-            dataKey: vk(`split::${g}`),
-            color: OW_GROUP_COLORS[g],
-            type: 'rect',
+          const mk = spendMode ? 'spend' : 'token';
+          const areaRows = owWeekly.map(r => ({
+            week: r.week,
+            open: Number(r[`${mk}_open`]) || 0,
+            closed: Number(r[`${mk}_closed`]) || 0,
           }));
-          const unpricedTokens = owUnpriced.reduce((a, m) => a + (Number(m.tokens) || 0), 0);
-          const allTokens = owSummary.reduce((a, r) => a + (Number(r.tokens) || 0), 0);
+          const last = areaRows[areaRows.length - 1];
+          const lastDays = owWeekly[owWeekly.length - 1]?.days || 7;
+          const openHidden = isSeriesHidden('ow-area', 'open');
+          const closedHidden = isSeriesHidden('ow-area', 'closed');
+          const lastLabs = owLabsWeekly[owLabsWeekly.length - 1];
+          const labRow = lastLabs ? Object.fromEntries([['week', lastLabs.week], ...owLabs.map(l => [l, Number(lastLabs[`${mk}_${l}`]) || 0])]) : null;
+          const ex = owExcl || {};
+          const fmtShare = v => `${(Number(v) || 0).toFixed(1)}%`;
           return (
             <div>
               <div style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden', marginBottom: 12 }}>
@@ -1623,68 +1624,73 @@ export default function Dashboard() {
               </div>
               <h3 style={{ margin: '0 0 8px 0' }}>
                 {spendMode
-                  ? 'Estimated spend share by week: Open-weight vs Closed (Anthropic, OpenAI, Google) vs Other — estimated list-price ceiling'
-                  : 'Open-weight share of token volume by week (by open-weight provider)'}
+                  ? 'Open-weight vs closed share of estimated spend, by week (stealth models excluded)'
+                  : 'Open-weight vs closed share of token volume, by week (stealth models excluded)'}
               </h3>
-              <ResponsiveContainer width="100%" height={520}>
-                {spendMode ? (
-                  <BarChart data={splitRows} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="week" minTickGap={30} angle={-35} textAnchor="end" height={60} />
-                    <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={[0, 100]} allowDataOverflow={false} />
-                    <Tooltip formatter={(value, name) => [value != null ? Number(value).toFixed(1) + '%' : '—', name]} />
-                    <Legend onClick={legendClick} formatter={legendFormatter} payload={spendLegend} />
-                    {OW_GROUPS.map(g => (
-                      visible[vk(`split::${g}`)] !== false && (
-                        <Bar key={g} dataKey={g} stackId="s" fill={OW_GROUP_COLORS[g]} name={g === 'Closed' ? 'Closed (Anthropic, OpenAI, Google)' : g === 'Other' ? 'Other (all remaining makers)' : 'Open-weight'} />
-                      )
-                    ))}
-                  </BarChart>
-                ) : (
-                  <BarChart data={openWeightWeekly} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="week" minTickGap={30} angle={-35} textAnchor="end" height={60} />
-                    <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={[0, 100]} allowDataOverflow={false} />
-                    <Tooltip formatter={(value) => value != null ? value.toFixed(1) + '%' : '—'} />
-                    <Legend
-                      onClick={legendClick}
-                      formatter={legendFormatter}
-                      payload={openWeightKeys.map(p => ({
-                        value: p === 'x-ai' ? 'xAI' : p === 'z-ai' ? 'Z.ai' : p === 'moonshotai' ? 'Moonshot AI' : p,
-                        dataKey: vk(p),
-                        color: PROVIDER_COLORS[p] || '#888',
-                        type: 'rect',
-                      }))}
-                    />
-                    {openWeightKeys.map((p) => (
-                      visible[vk(p)] !== false && (
-                        <Bar
-                          key={p}
-                          dataKey={p}
-                          stackId="a"
-                          fill={PROVIDER_COLORS[p] || '#888'}
-                          name={p}
-                        />
-                      )
-                    ))}
-                  </BarChart>
-                )}
+              {spendMode && (
+                <div data-testid="ow-spend-note" style={{ background: '#fff7e0', border: '1px solid #f0c36d', color: '#5c4400', borderRadius: 6, padding: '8px 12px', marginBottom: 10, fontSize: 13 }}>
+                  <b>List-price estimates (a ceiling), not observed spend.</b> Spend is computed from OpenRouter Models API list prices (median across hosting providers, 75% prompt / 25% completion, today&apos;s prices applied to the whole window), not from what anyone actually paid.
+                </div>
+              )}
+              <ResponsiveContainer width="100%" height={460}>
+                <AreaChart data={areaRows} margin={{ top: 10, right: 130, left: 10, bottom: 60 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="week" minTickGap={30} angle={-35} textAnchor="end" height={60} />
+                  <YAxis tickFormatter={v => (Number(v) || 0).toFixed(0) + '%'} domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} allowDataOverflow={false} />
+                  <Tooltip formatter={(value, name) => [value != null ? Number(value).toFixed(1) + '%' : '—', name]} />
+                  <Legend {...chartLegendProps('ow-area')} />
+                  <Area type="monotone" dataKey="open" name="Open-weight" stackId="ow" stroke={OW_OPEN_COLOR} fill={OW_OPEN_COLOR} fillOpacity={0.9} isAnimationActive={false} hide={openHidden} />
+                  <Area type="monotone" dataKey="closed" name="Closed" stackId="ow" stroke="#9ca3af" fill={OW_CLOSED_COLOR} fillOpacity={0.9} isAnimationActive={false} hide={closedHidden} />
+                  {last && !openHidden && (
+                    <ReferenceDot x={last.week} y={last.open / 2} r={0} ifOverflow="visible" isFront
+                      label={{ value: `Open-weight ${last.open.toFixed(0)}%`, position: 'right', fill: OW_OPEN_COLOR, fontWeight: 700, fontSize: 14 }} />
+                  )}
+                  {last && !closedHidden && (
+                    <ReferenceDot x={last.week} y={(openHidden ? 0 : last.open) + last.closed / 2} r={0} ifOverflow="visible" isFront
+                      label={{ value: `Closed ${last.closed.toFixed(0)}%`, position: 'right', fill: '#6b7280', fontWeight: 700, fontSize: 14 }} />
+                  )}
+                </AreaChart>
               </ResponsiveContainer>
+              <div style={{ fontSize: 12, color: '#666', marginTop: -4 }}>
+                Right-edge labels show the latest week ({last?.week}{lastDays < 7 ? `, partial: ${lastDays} of 7 days` : ''}).
+              </div>
+
+              {labRow && (
+                <div style={{ marginTop: 16 }}>
+                  <h4 style={{ margin: '0 0 4px 0' }}>
+                    Who makes the open-weight share? {spendMode ? 'Share of open-weight estimated spend' : 'Share of open-weight tokens'} by lab, week of {labRow.week}
+                  </h4>
+                  <ResponsiveContainer width="100%" height={120}>
+                    <BarChart data={[labRow]} layout="vertical" margin={{ top: 4, right: 130, left: 10, bottom: 0 }}>
+                      <XAxis type="number" domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} tickFormatter={v => v + '%'} />
+                      <YAxis type="category" dataKey="week" hide />
+                      <Tooltip formatter={(value, name) => [Number(value).toFixed(1) + '% of open-weight', name]} />
+                      <Legend {...chartLegendProps('ow-labs')} />
+                      {owLabs.map(l => (
+                        <Bar key={l} dataKey={l} name={l} stackId="labs" fill={OW_LAB_COLORS[l] || '#888'} isAnimationActive={false} hide={isSeriesHidden('ow-labs', l)} />
+                      ))}
+                    </BarChart>
+                  </ResponsiveContainer>
+                  <div style={{ fontSize: 12, color: '#666' }}>
+                    {owLabs.map(l => `${l} ${fmtShare(labRow[l])}`).join(' · ')}
+                  </div>
+                </div>
+              )}
 
               {owSummary.length > 0 && (
                 <div style={{ marginTop: 12 }}>
-                  <h4 style={{ margin: '0 0 6px 0' }}>Whole lookback window: token share vs estimated spend share (estimated list-price ceiling)</h4>
+                  <h4 style={{ margin: '0 0 6px 0' }}>Whole lookback window (stealth excluded, renormalized to 100%)</h4>
                   <table style={{ borderCollapse: 'collapse', fontSize: 13 }}>
                     <thead>
                       <tr>
-                        <th style={owCell}>Group</th><th style={owNum}>Token share</th><th style={owNum}>Est. spend share</th>
-                        <th style={owNum}>Est. spend</th><th style={owNum}>Unpriced tokens (share of group)</th>
+                        <th style={owCell}>Group</th><th style={owNum}>Token share</th><th style={owNum}>Est. spend share (ceiling)</th>
+                        <th style={owNum}>Est. spend (ceiling)</th><th style={owNum}>Unpriced tokens (share of group)</th>
                       </tr>
                     </thead>
                     <tbody>
                       {owSummary.map(r => (
                         <tr key={r.group}>
-                          <td style={owCell}>{r.group === 'Closed' ? 'Closed (Anthropic, OpenAI, Google)' : r.group}</td>
+                          <td style={owCell}>{r.group}</td>
                           <td style={owNum}>{Number(r.token_share).toFixed(1)}%</td>
                           <td style={owNum}>{Number(r.spend_share).toFixed(1)}%</td>
                           <td style={owNum}>{formatUsd(r.est_spend_usd)}</td>
@@ -1697,9 +1703,9 @@ export default function Dashboard() {
               )}
 
               <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
-                <b>Estimated list-price ceiling.</b> The Est. spend share view uses OpenRouter data only, the same methodology as the Provider Spend tab: each model&apos;s daily tokens (rankings-daily) x its median list price across the providers that host it (per-model endpoints API, prompt and completion medians taken separately), with tokens split 75% prompt / 25% completion. OpenRouter list prices are used for every maker, including Anthropic, OpenAI and Google; no Ramp prices are used. Today&apos;s prices are applied to every week.
-                {' '}<b>Groups:</b> Open-weight = this tab&apos;s existing open-weight providers (deepseek, z-ai, moonshotai, qwen, x-ai, minimax). Closed = Anthropic, OpenAI, Google, by slug prefix (so OpenAI&apos;s open-weight gpt-oss and Google&apos;s open Gemma models count as Closed). Other = every remaining maker (for example Tencent, NVIDIA, Xiaomi, Meta, Stealth) plus the aggregate &quot;other&quot; rankings row; it is shown as its own series so nothing is dropped.
-                {' '}<b>Unpriced models</b> (no public list price, for example Stealth models) count in the token shares but are excluded from the estimated spend, not priced at $0{owUnpriced.length ? `: ${owUnpriced.length} model${owUnpriced.length === 1 ? '' : 's'}, ${allTokens > 0 ? (100 * unpricedTokens / allTokens).toFixed(1) : '0'}% of tokens in this window (${owUnpriced.slice(0, 8).map(m => m.slug).join(', ')}${owUnpriced.length > 8 ? ', …' : ''})` : ''}.
+                <b>Classification.</b> Each model is classified with OpenRouter&apos;s Models API: a non-empty <code>hugging_face_id</code> means open-weight, an empty one means closed (so gpt-oss and Gemma count as open-weight; Grok, Claude and the Gemini models are closed). Models the Models API no longer lists are classified by their maker&apos;s majority{ex.maker_majority_share_of_included_tokens != null ? ` (${Number(ex.maker_majority_share_of_included_tokens).toFixed(1)}% of tokens in this window)` : ''}.
+                {' '}<b>Excluded from both views, with shares renormalized to 100%:</b> stealth models{ex.stealth_share_of_all_tokens != null ? ` (${Number(ex.stealth_share_of_all_tokens).toFixed(1)}% of all tokens)` : ''}, the aggregate &quot;other&quot; row{ex.aggregate_other_share_of_all_tokens != null ? ` (${Number(ex.aggregate_other_share_of_all_tokens).toFixed(1)}%)` : ''}, and models from makers the Models API does not list{ex.unclassified_share_of_all_tokens != null ? ` (${Number(ex.unclassified_share_of_all_tokens).toFixed(1)}%)` : ''}.
+                {' '}<b>Estimated spend is a list-price ceiling</b> (OpenRouter data only, same method as the Provider Spend tab: median list price across hosting providers, 75% prompt and 25% completion, today&apos;s prices for the whole window). Unpriced models count in the token view but are excluded from spend, not priced at $0{ex.unpriced_share_of_included_tokens != null ? ` (${Number(ex.unpriced_share_of_included_tokens).toFixed(1)}% of included tokens${ex.unpriced_models?.length ? `, ${ex.unpriced_models.length} model${ex.unpriced_models.length === 1 ? '' : 's'}` : ''})` : ''}.
                 {' '}Weeks start on Monday. The y-axis is fixed at 0 to 100% in both views. Click a legend item to hide or show that series.
               </p>
             </div>

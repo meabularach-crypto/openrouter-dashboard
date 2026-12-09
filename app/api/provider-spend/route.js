@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
-  RANKINGS, MODELS, PROMPT_SHARE, loadModelsIndex, priceModels,
+  RANKINGS, MODELS, PROMPT_SHARE, loadModelsIndex, priceModels, isStealth,
 } from '../../../lib/openrouterListPrice';
 
 // OpenRouter "Provider Spend" tab: a LIST-PRICE CEILING ESTIMATE of daily dollar spend on
@@ -76,15 +76,11 @@ const MAKER_BY_PREFIX = {
 
 // Map a rankings slug (and optional Models API name) to one of the 11 maker categories.
 function makerOf(slug, name) {
-  const s = String(slug || '').toLowerCase();
-  const prefix = s.split('/')[0];
-  const blob = `${s} ${name || ''}`.toLowerCase();
-  // Stealth: stealth/* and openrouter/* (OpenRouter's own/cloaked models), plus any
-  // slug or display name that contains "stealth" or "cloaked". Unnamed previews under
-  // other maker prefixes (for example baidu/*-preview) stay with that maker or Other.
-  if (prefix === 'stealth' || prefix === 'openrouter' || /\bstealth\b/.test(blob) || /\bcloaked\b/.test(blob)) {
-    return 'Stealth';
-  }
+  const prefix = String(slug || '').toLowerCase().split('/')[0];
+  // Stealth: stealth/* and openrouter/* (OpenRouter's own/cloaked models), plus any slug or
+  // display name containing "stealth" or "cloaked" (isStealth, shared lib). Unnamed previews
+  // under other maker prefixes (for example baidu/*-preview) stay with that maker or Other.
+  if (isStealth(slug, name)) return 'Stealth';
   return MAKER_BY_PREFIX[prefix] || 'Other';
 }
 
