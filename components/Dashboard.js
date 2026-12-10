@@ -124,7 +124,7 @@ const PROVIDER_COLORS = {
   tencent: '#e67e22',
   moonshotai: '#34495e',
   minimax: '#d35400',
-  'x-ai': '#000000',
+  'x-ai': '#ec4899', // pink: black was unreadable on the dark background
   nvidia: '#16a085',
   xiaomi: '#8e44ad',
   stepfun: '#27ae60',
@@ -348,7 +348,7 @@ const RAMP_MAKER_COLORS = {
   minimax: PROVIDER_COLORS.minimax,
   moonshot: PROVIDER_COLORS.moonshotai,
   nvidia: PROVIDER_COLORS.nvidia,
-  xai: '#111111',
+  xai: '#ec4899', // pink: near-black was unreadable on the dark background
   deepseek: PROVIDER_COLORS.deepseek,
   alibaba: PROVIDER_COLORS.qwen,
   zhipu: PROVIDER_COLORS['z-ai'],
@@ -573,7 +573,7 @@ const ADOPTION_COLORS = {
   all: '#2563eb',
   Anthropic: PROVIDER_COLORS.anthropic,
   OpenAI: PROVIDER_COLORS.openai,
-  xAI: '#111111',
+  xAI: '#ec4899', // pink: near-black was unreadable on the dark background
   DeepSeek: PROVIDER_COLORS.deepseek,
   'Mistral AI': PROVIDER_COLORS.mistralai,
 };
