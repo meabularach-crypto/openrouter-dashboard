@@ -9,6 +9,10 @@ import { projectQ4_2026, weeklyToDaily, linearFit } from './q4Projection';
 import DatabricksPanel, { DBX_TABS, DBX_LOOKBACKS, isDbxTab, dbxBuildView, dbxCsvRows } from './DatabricksPanel';
 import ProviderSpendPanel, { PS_LOOKBACKS, psCsvRows } from './ProviderSpendPanel';
 
+// One stroke width for every line series and trend line, matching the Provider Spend tab's
+// dashed Total line (its maker lines were 2). Area outlines, bars and markers are unchanged.
+const LINE_STROKE_WIDTH = 2.5;
+
 const ARR_POINTS = {
   anthropic: [
     { date: '2025-01-01', arr: 1e9 },
@@ -1846,7 +1850,7 @@ export default function Dashboard() {
                           dataKey={s}
                           name={s}
                           stroke={ADOPTION_COLORS[s] || '#888'}
-                          strokeWidth={s === 'all' ? 2.5 : 1.5}
+                          strokeWidth={LINE_STROKE_WIDTH}
                           dot={false}
                           connectNulls
                         />
@@ -1894,7 +1898,7 @@ export default function Dashboard() {
                           dataKey={s.key}
                           name={s.label}
                           stroke={s.color}
-                          strokeWidth={s.key === 'median' ? 2.5 : 1.5}
+                          strokeWidth={LINE_STROKE_WIDTH}
                           dot={false}
                           connectNulls
                         />
@@ -1960,7 +1964,7 @@ export default function Dashboard() {
                     <Legend verticalAlign="top" {...chartLegendProps('ramp-cross-scatter')} />
                     <Scatter name={`${provLabel} (weekly)`} data={pts} fill={provColor} isAnimationActive={false} hide={isSeriesHidden('ramp-cross-scatter', `${provLabel} (weekly)`)} />
                     {trend.length === 2 && (
-                      <Scatter name="Trend" data={trend} line={{ stroke: '#94a3b8', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#94a3b8" isAnimationActive={false} hide={isSeriesHidden('ramp-cross-scatter', 'Trend')} />
+                      <Scatter name="Trend" data={trend} line={{ stroke: '#94a3b8', strokeWidth: LINE_STROKE_WIDTH, strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#94a3b8" isAnimationActive={false} hide={isSeriesHidden('ramp-cross-scatter', 'Trend')} />
                     )}
                   </ScatterChart>
                 </ResponsiveContainer>
@@ -1976,8 +1980,8 @@ export default function Dashboard() {
                       label={{ value: 'Ramp token-spend index', angle: 90, position: 'insideRight', offset: 0, style: { textAnchor: 'middle' }, fill: '#cbd5e1', fontSize: 12 }} />
                     <Tooltip contentStyle={tipStyle} labelStyle={{ color: '#e2e8f0' }} formatter={(value, name) => name === 'orSpend' ? [formatUsd(value), 'OpenRouter est. spend (left, $)'] : [Number(value).toFixed(2), 'Ramp index (right)']} labelFormatter={l => `Week ending ${l}`} />
                     <Legend {...chartLegendProps('ramp-cross-line')} />
-                    <Line yAxisId="left" type="monotone" dataKey="orSpend" name="OpenRouter est. spend, weekly ($, left axis)" stroke="#8884d8" strokeWidth={2} dot={{ r: 2 }} connectNulls isAnimationActive={false} hide={isSeriesHidden('ramp-cross-line', 'orSpend')} />
-                    <Line yAxisId="right" type="monotone" dataKey="rampIndex" name="Ramp token-spend index (right axis)" stroke="#f39c12" strokeWidth={2} dot={{ r: 2 }} connectNulls isAnimationActive={false} hide={isSeriesHidden('ramp-cross-line', 'rampIndex')} />
+                    <Line yAxisId="left" type="monotone" dataKey="orSpend" name="OpenRouter est. spend, weekly ($, left axis)" stroke="#8884d8" strokeWidth={LINE_STROKE_WIDTH} dot={{ r: 2 }} connectNulls isAnimationActive={false} hide={isSeriesHidden('ramp-cross-line', 'orSpend')} />
+                    <Line yAxisId="right" type="monotone" dataKey="rampIndex" name="Ramp token-spend index (right axis)" stroke="#f39c12" strokeWidth={LINE_STROKE_WIDTH} dot={{ r: 2 }} connectNulls isAnimationActive={false} hide={isSeriesHidden('ramp-cross-line', 'rampIndex')} />
                   </ComposedChart>
                 </ResponsiveContainer>
 
@@ -2056,7 +2060,7 @@ export default function Dashboard() {
                     <Legend {...chartLegendProps('ramp-corr')} />
                     <Scatter name="Anthropic" data={points} fill="#e74c3c" hide={isSeriesHidden('ramp-corr', 'Anthropic')} />
                     {trend.length === 2 && (
-                      <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" hide={isSeriesHidden('ramp-corr', 'Trend')} />
+                      <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeWidth: LINE_STROKE_WIDTH, strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" hide={isSeriesHidden('ramp-corr', 'Trend')} />
                     )}
                     {rampMarkers.filter(m => m.scenario === 'flat').length > 0 && (
                       <Scatter name="Q4 2026 (projected): flat hold" data={rampMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond} hide={isSeriesHidden('ramp-corr', 'Q4 2026 (projected): flat hold')}>
@@ -2100,7 +2104,7 @@ export default function Dashboard() {
                     <YAxis tickFormatter={v => (Number(v) || 0).toFixed(1) + '%'} />
                     <Tooltip formatter={(value) => value != null ? Number(value).toFixed(2) + '%' : '—'} />
                     <Legend {...chartLegendProps('ramp-ai-share')} />
-                    <Line type="monotone" dataKey="share" stroke="#2563eb" name="AI share of spend" strokeWidth={2} dot={false} hide={isSeriesHidden('ramp-ai-share', 'share')} />
+                    <Line type="monotone" dataKey="share" stroke="#2563eb" name="AI share of spend" strokeWidth={LINE_STROKE_WIDTH} dot={false} hide={isSeriesHidden('ramp-ai-share', 'share')} />
                   </ComposedChart>
                 </ResponsiveContainer>
                 {caption}
@@ -2121,7 +2125,7 @@ export default function Dashboard() {
                     <Tooltip formatter={(value, name) => [value != null ? '$' + Number(value).toFixed(3) : '—', name]} />
                     <Legend {...chartLegendProps('ramp-token-prices')} />
                     {keys.map((k, i) => (
-                      <Line key={k} type="monotone" dataKey={k} stroke={COLORS[i % COLORS.length]} name={k} dot={false} strokeWidth={2} hide={isSeriesHidden('ramp-token-prices', k)} />
+                      <Line key={k} type="monotone" dataKey={k} stroke={COLORS[i % COLORS.length]} name={k} dot={false} strokeWidth={LINE_STROKE_WIDTH} hide={isSeriesHidden('ramp-token-prices', k)} />
                     ))}
                   </ComposedChart>
                 </ResponsiveContainer>
@@ -2178,7 +2182,7 @@ export default function Dashboard() {
                           dataKey={m}
                           name={m}
                           stroke={RAMP_MAKER_COLORS[m] || '#888'}
-                          strokeWidth={m === 'anthropic' || m === 'openai' ? 2.2 : 1.5}
+                          strokeWidth={LINE_STROKE_WIDTH}
                           dot={false}
                           connectNulls
                         />
@@ -2428,7 +2432,7 @@ export default function Dashboard() {
                   <Legend {...chartLegendProps('or-corr', '#333')} />
                   <Scatter name={label} data={points} fill={color} onClick={(e) => handlePointClick(e)} hide={isSeriesHidden('or-corr', label)} />
                   {trend.length === 2 && (
-                    <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" hide={isSeriesHidden('or-corr', 'Trend')} />
+                    <Scatter name="Trend" data={trend} line={{ stroke: '#888', strokeWidth: LINE_STROKE_WIDTH, strokeDasharray: '4 4' }} lineType="joint" legendType="line" shape={() => null} fill="#888" hide={isSeriesHidden('or-corr', 'Trend')} />
                   )}
                   {orMarkers.filter(m => m.scenario === 'flat').length > 0 && (
                     <Scatter name="Q4 2026 (projected): flat hold" data={orMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond} hide={isSeriesHidden('or-corr', 'Q4 2026 (projected): flat hold')}>
@@ -2478,9 +2482,9 @@ export default function Dashboard() {
             <Legend onClick={legendClick} formatter={legendFormatter} payload={consolidatedLegendPayload} />
             {visible.anthropic && <Bar dataKey="anthropic" name="Anthropic" stackId="a" fill="#e74c3c" />}
             {visible.openai && <Bar dataKey="openai" name="OpenAI" stackId="a" fill="#3498db" />}
-            {visible.trailing28_total && <Line type="monotone" dataKey="trailing28_total" name="28-day trailing total" stroke="#f39c12" dot={false} />}
-            {visible.trailing28_anthropic && <Line type="monotone" dataKey="trailing28_anthropic" name="28-day Anthropic" stroke="#c0392b" dot={false} strokeDasharray="4 2" />}
-            {visible.trailing28_openai && <Line type="monotone" dataKey="trailing28_openai" name="28-day OpenAI" stroke="#2980b9" dot={false} strokeDasharray="4 2" />}
+            {visible.trailing28_total && <Line type="monotone" dataKey="trailing28_total" name="28-day trailing total" stroke="#f39c12" dot={false} strokeWidth={LINE_STROKE_WIDTH} />}
+            {visible.trailing28_anthropic && <Line type="monotone" dataKey="trailing28_anthropic" name="28-day Anthropic" stroke="#c0392b" dot={false} strokeDasharray="4 2" strokeWidth={LINE_STROKE_WIDTH} />}
+            {visible.trailing28_openai && <Line type="monotone" dataKey="trailing28_openai" name="28-day OpenAI" stroke="#2980b9" dot={false} strokeDasharray="4 2" strokeWidth={LINE_STROKE_WIDTH} />}
           </ComposedChart>
         </ResponsiveContainer>
       ) : (
@@ -2494,11 +2498,11 @@ export default function Dashboard() {
                 {showPrice && <YAxis yAxisId="right" orientation="right" domain={['auto', 'auto']} tickFormatter={v => '$' + Number(v).toFixed(2)} />}
                 <Tooltip />
                 <Legend onClick={legendClick} formatter={legendFormatter} payload={volumeLegendPayload} />
-                {visible.tokens && <Line yAxisId="left" type="monotone" dataKey="tokens" name="Daily tokens" stroke="#8884d8" dot={false} />}
-                {visible.trailing7 && <Line yAxisId="left" type="monotone" dataKey="trailing7" name="7-day trailing" stroke="#82ca9d" dot={false} />}
-                {visible.trailing28 && <Line yAxisId="left" type="monotone" dataKey="trailing28" name="28-day trailing" stroke="#ffc658" dot={false} />}
-                {showPrice && visible.avg_input && <Line yAxisId="right" type="monotone" dataKey="avg_input" name="Avg input $/M" stroke="#ff7300" dot={false} connectNulls />}
-                {showPrice && visible.avg_output && <Line yAxisId="right" type="monotone" dataKey="avg_output" name="Avg output $/M" stroke="#d45087" dot={false} connectNulls />}
+                {visible.tokens && <Line yAxisId="left" type="monotone" dataKey="tokens" name="Daily tokens" stroke="#8884d8" dot={false} strokeWidth={LINE_STROKE_WIDTH} />}
+                {visible.trailing7 && <Line yAxisId="left" type="monotone" dataKey="trailing7" name="7-day trailing" stroke="#82ca9d" dot={false} strokeWidth={LINE_STROKE_WIDTH} />}
+                {visible.trailing28 && <Line yAxisId="left" type="monotone" dataKey="trailing28" name="28-day trailing" stroke="#ffc658" dot={false} strokeWidth={LINE_STROKE_WIDTH} />}
+                {showPrice && visible.avg_input && <Line yAxisId="right" type="monotone" dataKey="avg_input" name="Avg input $/M" stroke="#ff7300" dot={false} connectNulls strokeWidth={LINE_STROKE_WIDTH} />}
+                {showPrice && visible.avg_output && <Line yAxisId="right" type="monotone" dataKey="avg_output" name="Avg output $/M" stroke="#d45087" dot={false} connectNulls strokeWidth={LINE_STROKE_WIDTH} />}
               </>
             ) : (
               <>
@@ -2509,8 +2513,8 @@ export default function Dashboard() {
                   return [value != null ? `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—', name];
                 }} />
                 <Legend onClick={legendClick} formatter={legendFormatter} payload={spendLegendPayload} />
-                {visible.spend && <Line yAxisId="left" type="monotone" dataKey="spend" name="Estimated daily spend" stroke="#8884d8" dot={false} connectNulls />}
-                {visible.trailing28_spend && <Line yAxisId="left" type="monotone" dataKey="trailing28_spend" name="28-day trailing spend" stroke="#ffc658" dot={false} connectNulls />}
+                {visible.spend && <Line yAxisId="left" type="monotone" dataKey="spend" name="Estimated daily spend" stroke="#8884d8" dot={false} connectNulls strokeWidth={LINE_STROKE_WIDTH} />}
+                {visible.trailing28_spend && <Line yAxisId="left" type="monotone" dataKey="trailing28_spend" name="28-day trailing spend" stroke="#ffc658" dot={false} connectNulls strokeWidth={LINE_STROKE_WIDTH} />}
                 {visible.arr && <Bar yAxisId="right" dataKey="arr" name="Reported ARR" fill="#e74c3c" barSize={12} />}
               </>
             )}

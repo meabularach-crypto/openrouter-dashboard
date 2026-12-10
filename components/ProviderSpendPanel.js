@@ -116,7 +116,7 @@ export default function ProviderSpendPanel({ data, group }) {
           />
           <Legend formatter={legendFmt} onClick={onLegendClick} wrapperStyle={{ cursor: 'pointer' }} />
           {view.keys.map((k, i) => (
-            <Line key={k} type="monotone" dataKey={k} name={k} stroke={colorFor(k, i)} strokeWidth={k === 'Total' ? 2.5 : 2} strokeDasharray={k === 'Total' ? '6 3' : undefined} dot={false} isAnimationActive={false} hide={isHidden(k)} />
+            <Line key={k} type="monotone" dataKey={k} name={k} stroke={colorFor(k, i)} strokeWidth={2.5} strokeDasharray={k === 'Total' ? '6 3' : undefined} dot={false} isAnimationActive={false} hide={isHidden(k)} />
           ))}
         </LineChart>
       </ResponsiveContainer>
