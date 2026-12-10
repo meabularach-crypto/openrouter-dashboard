@@ -406,10 +406,10 @@ function FilledStar(props) {
 // Builds the two projected Q4 2026 markers on a quarterly-revenue scatter.
 // X = projected Q4 spend in the chart's X units, Y = revenue predicted by the
 // chart's own regression line at that X (so each marker sits on the trend line).
-function q4ProjectionMarkers(fit, flatX, growthX, xKey) {
+function q4ProjectionMarkers(fit, flatX, growthX, xKey, provider = 'anthropic') {
   if (!fit) return [];
   const mk = (x, scenario, key) => (x != null && Number.isFinite(x)
-    ? { [xKey]: x, revenue: fit.intercept + fit.slope * x, provider: 'anthropic', quarter: `Q4 2026 (projected, ${scenario})`, projected: true, scenario: key, label: `Q4 2026 (projected): ${scenario}` }
+    ? { [xKey]: x, revenue: fit.intercept + fit.slope * x, provider, quarter: `Q4 2026 (projected, ${scenario})`, projected: true, scenario: key, label: `Q4 2026 (projected): ${scenario}` }
     : null);
   return [mk(flatX, 'flat hold', 'flat'), mk(growthX, 'trailing-2wk growth', 'growth')].filter(Boolean);
 }
@@ -496,7 +496,7 @@ function CorrVarianceTable({ mode, rowsByProvider }) {
   return (
     <div style={{ marginTop: 16 }} data-testid="corr-variance-table">
       <h4 style={{ margin: '0 0 6px 0' }}>
-        Variance from trend by {isRevenue ? 'quarter' : 'ARR date'}: {metricName} vs trend-implied {metricName}
+        {rowsByProvider.openai ? 'OpenAI' : 'Anthropic'} variance from trend by {isRevenue ? 'quarter' : 'ARR date'}: {metricName} vs trend-implied {metricName}
       </h4>
       <table style={{ borderCollapse: 'collapse', fontSize: 13, color: '#e2e8f0' }}>
         <thead>
@@ -525,7 +525,7 @@ function CorrVarianceTable({ mode, rowsByProvider }) {
         </tbody>
       </table>
       <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 6 }}>
-        Trend-implied value = the company&apos;s own linear (OLS) trend line, the line drawn on the chart for that company, evaluated at the row&apos;s OpenRouter spend. Dollar variance = reported − trend-implied; percent variance = dollar variance ÷ trend-implied. Points removed by clicking a dot are left out, exactly as in the chart&apos;s fit.
+        Trend-implied value = the selected company&apos;s linear (OLS) trend line, the line drawn on the chart, evaluated at the row&apos;s OpenRouter spend. Dollar variance = reported − trend-implied; percent variance = dollar variance ÷ trend-implied. Points removed by clicking a dot are left out, exactly as in the chart&apos;s fit.
         {!isRevenue && ' ARR points are dated observations, not quarterly totals, so there can be more than one row per quarter; the ARR date is shown in parentheses. * = unverified news report.'}
         {isRevenue && ' OpenAI quarterly revenue figures are third-party estimates (†), not official reported revenue.'}
         {' '}Projected Q4 2026 markers are not listed: they sit on the trend line by construction, so their variance is zero.
@@ -538,14 +538,14 @@ function CorrVarianceTable({ mode, rowsByProvider }) {
 // REVENUE in $B for both scenarios. Each projected Q4 spend/index total is
 // converted with the quarterly-revenue trend fit (reported quarterly revenue vs
 // quarterly spend/index), which is fit on historical quarters only.
-function Q4ProjectionPanel({ proj, flatRevenueB, growthRevenueB, fitPoints, sourceLabel }) {
+function Q4ProjectionPanel({ proj, flatRevenueB, growthRevenueB, fitPoints, sourceLabel, company = 'Anthropic', estimateNote = null }) {
   if (!proj) return null;
   const fmtB = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : '$' + Number(v).toFixed(2) + 'B');
   const pct = proj.growth != null ? `${proj.growth >= 0 ? '+' : ''}${(proj.growth * 100).toFixed(1)}%` : '—';
   return (
     <div style={{ marginTop: 12, padding: '10px 14px', background: '#1e293b', border: '1px solid #334155', borderRadius: 8, color: '#e2e8f0', fontSize: 13 }}>
       <div style={{ fontWeight: 600, marginBottom: 6 }}>
-        Projected Q4 2026 Anthropic quarterly revenue <span style={{ fontWeight: 400, color: '#94a3b8' }}>· from {sourceLabel}, converted with the quarterly-revenue trend line</span>
+        Projected Q4 2026 {company} quarterly revenue <span style={{ fontWeight: 400, color: '#94a3b8' }}>· from {sourceLabel}, converted with the quarterly-revenue trend line</span>
       </div>
       <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', fontSize: 15 }}>
         <div><span style={{ color: Q4_FLAT_COLOR }}>◇</span> (a) Flat hold: <b>{fmtB(flatRevenueB)} projected Q4 revenue</b></div>
@@ -557,7 +557,7 @@ function Q4ProjectionPanel({ proj, flatRevenueB, growthRevenueB, fitPoints, sour
         <span>Trailing-14-day YoY growth: {pct}</span>
       </div>
       <div style={{ marginTop: 6, color: '#94a3b8', fontSize: 11, lineHeight: 1.4 }}>
-        (a) Flat hold carries the latest daily value through Dec 31. (b) Trailing-2wk growth: g = last 14 days vs the same 14 dates a year earlier; each remaining day = that date's value one year earlier × (1 + g). Each projected Q4 total is converted to quarterly revenue with the trend line fit on the {fitPoints != null ? fitPoints + ' ' : ''}historical quarterly revenue points only (projected Q4 points are excluded from the fit). Not reported revenue. Recomputed from the loaded data on every load.
+        (a) Flat hold carries the latest daily value through Dec 31. (b) Trailing-2wk growth: g = last 14 days vs the same 14 dates a year earlier; each remaining day = that date's value one year earlier × (1 + g). Each projected Q4 total is converted to quarterly revenue with the trend line fit on the {fitPoints != null ? fitPoints + ' ' : ''}historical quarterly revenue points only (projected Q4 points are excluded from the fit). Not reported revenue.{estimateNote ? ' ' + estimateNote : ''} Recomputed from the loaded data on every load.
       </div>
     </div>
   );
@@ -2343,23 +2343,23 @@ export default function Dashboard() {
           const xLabel = isRevenue ? 'Quarterly OpenRouter spend (sum of daily spend)' : '28-day trailing spend';
           const yLabel = isRevenue ? 'Quarterly revenue ($B)' : 'Reported ARR';
           // Q4 2026 projection from Anthropic's daily estimated OpenRouter spend.
-          const orProj = provider === 'anthropic'
-            ? projectQ4_2026((corrSpend.anthropic || []).map(d => ({ date: d.date, value: d.spend })))
-            : null;
-          const orRevPoints = corrRevenuePoints.filter(p => p.provider === 'anthropic');
+          // Same for OpenAI, from OpenAI's own daily spend and its quarterly revenue
+          // estimates; each company's projection is converted with its own trend fit.
+          const orProj = projectQ4_2026((corrSpend[provider] || []).map(d => ({ date: d.date, value: d.spend })));
+          const orRevPoints = provider === 'openai'
+            ? orOpenaiRevenuePoints
+            : corrRevenuePoints.filter(p => p.provider === 'anthropic');
           const orRevFit = linearFit(orRevPoints, 'spend', 'revenue');
           const orFit = isRevenue ? orRevFit : null;
           const orMarkers = isRevenue && orProj
-            ? q4ProjectionMarkers(orFit, orProj.flatTotal, orProj.growthTotal, 'spend')
+            ? q4ProjectionMarkers(orFit, orProj.flatTotal, orProj.growthTotal, 'spend', provider)
             : [];
           // Use yKey as the trend output field so the line shares the YAxis dataKey
           // (arr or revenue), matching the Ramp Anthropic Correlation chart.
           // Trend line: fit on the displayed provider's historical quarterly
           // points only (projected Q4 markers are separate and never in the fit).
           // Anthropic keeps orRevFit, which also converts the Q4 projection panel.
-          const trendRevFit = isRevenue
-            ? (provider === 'openai' ? linearFit(points, 'spend', 'revenue') : orRevFit)
-            : null;
+          const trendRevFit = isRevenue ? orRevFit : null;
           const trend = isRevenue && trendRevFit
             ? trendFromFit(trendRevFit, 'spend', yKey, points.map(p => p.spend))
             : scatterTrend(points, 'spend', yKey, yKey);
@@ -2448,26 +2448,20 @@ export default function Dashboard() {
                   Q4 2026 (projected) markers: X = projected Q4 spend; Y = revenue implied by the trend line at that X ({orMarkers.map(m => `${m.scenario === 'flat' ? 'flat hold' : 'trailing-2wk growth'}: $${(m.spend / 1e6).toFixed(1)}M → $${m.revenue.toFixed(2)}B`).join('; ')}). Not reported revenue.
                 </p>
               )}
-              {provider === 'anthropic' && (
-                <Q4ProjectionPanel
-                  proj={orProj}
-                  flatRevenueB={impliedQ4Revenue(orRevFit, orProj ? orProj.flatTotal : null)}
-                  growthRevenueB={impliedQ4Revenue(orRevFit, orProj ? orProj.growthTotal : null)}
-                  fitPoints={orRevPoints.length}
-                  sourceLabel="estimated OpenRouter spend"
-                />
-              )}
+              <Q4ProjectionPanel
+                proj={orProj}
+                flatRevenueB={impliedQ4Revenue(orRevFit, orProj ? orProj.flatTotal : null)}
+                growthRevenueB={impliedQ4Revenue(orRevFit, orProj ? orProj.growthTotal : null)}
+                fitPoints={orRevPoints.length}
+                sourceLabel="estimated OpenRouter spend"
+                company={provider === 'openai' ? 'OpenAI' : 'Anthropic'}
+                estimateNote={provider === 'openai' ? 'OpenAI quarterly revenue figures in the fit are third-party estimates (The Latent, Danske, press / investor figures, CFO interview), not official reported revenue.' : null}
+              />
               <CorrVarianceTable
                 mode={orCorrMode}
                 rowsByProvider={{
-                  anthropic: (() => {
-                    const pts = isRevenue ? corrRevenuePoints.filter(p => p.provider === 'anthropic') : (corrArrByProvider.anthropic || []);
-                    return { points: pts, fit: linearFit(pts, 'spend', yKey) };
-                  })(),
-                  openai: (() => {
-                    const pts = isRevenue ? orOpenaiRevenuePoints : (corrArrByProvider.openai || []);
-                    return { points: pts, fit: linearFit(pts, 'spend', yKey) };
-                  })(),
+                  // Only the company selected in the Provider dropdown is listed.
+                  [provider]: { points, fit: linearFit(points, 'spend', yKey) },
                 }}
               />
             </div>
