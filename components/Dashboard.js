@@ -442,6 +442,98 @@ function impliedQ4Revenue(fit, x) {
   return fit.intercept + fit.slope * Number(x);
 }
 
+// Variance of a reported value from the trend line at the point's X:
+// (reported - trend-implied) / trend-implied, as a percentage. Null when undefined.
+function varianceFromTrendPct(reported, implied) {
+  if (reported == null || implied == null) return null;
+  const r = Number(reported), i = Number(implied);
+  if (!Number.isFinite(r) || !Number.isFinite(i) || i === 0) return null;
+  return ((r - i) / i) * 100;
+}
+
+function formatSignedPct(v, digits = 1) {
+  if (v == null || !Number.isFinite(v)) return '—';
+  return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}%`;
+}
+
+// Table under the projection box on the OpenRouter Correlation tab: one row per
+// plotted point for Anthropic and OpenAI, in the current mode (ARR or quarterly
+// revenue). Each row's trend-implied value uses that company's own trend fit, the
+// same OLS line the chart draws for that company.
+function CorrVarianceTable({ mode, rowsByProvider }) {
+  const isRevenue = mode === 'revenue';
+  const cell = { padding: '4px 10px', borderBottom: '1px solid #334155', textAlign: 'left' };
+  const num = { ...cell, textAlign: 'right', whiteSpace: 'nowrap' };
+  const metric = v => (v == null || !Number.isFinite(v) ? '—' : isRevenue ? '$' + v.toFixed(3) + 'B' : '$' + (v / 1e9).toFixed(2) + 'B');
+  const signedMetric = v => {
+    if (v == null || !Number.isFinite(v)) return '—';
+    const sign = v > 0 ? '+' : v < 0 ? '−' : '';
+    return sign + (isRevenue ? '$' + Math.abs(v).toFixed(3) + 'B' : '$' + (Math.abs(v) / 1e9).toFixed(2) + 'B');
+  };
+  const rows = [];
+  for (const prov of ['anthropic', 'openai']) {
+    const { points, fit } = rowsByProvider[prov] || {};
+    for (const p of (points || []).slice().sort((a, b) => String(isRevenue ? a.quarter : a.date).localeCompare(String(isRevenue ? b.quarter : b.date)))) {
+      const y = Number(isRevenue ? p.revenue : p.arr);
+      const implied = fit ? fit.intercept + fit.slope * Number(p.spend) : null;
+      rows.push({
+        key: p.id || `${prov}:${isRevenue ? p.quarter : p.date}`,
+        provider: prov === 'openai' ? 'OpenAI' : 'Anthropic',
+        color: prov === 'openai' ? '#3498db' : '#e74c3c',
+        quarter: isRevenue ? p.quarter : calendarQuarter(p.date),
+        date: isRevenue ? null : p.date,
+        spend: Number(p.spend),
+        y, implied,
+        diff: implied == null ? null : y - implied,
+        pct: varianceFromTrendPct(y, implied),
+        unverified: !!p.unverified,
+        estimate: !!p.estimate,
+      });
+    }
+  }
+  if (!rows.length) return null;
+  const metricName = isRevenue ? 'Quarterly revenue' : 'ARR';
+  return (
+    <div style={{ marginTop: 16 }} data-testid="corr-variance-table">
+      <h4 style={{ margin: '0 0 6px 0' }}>
+        Variance from trend by {isRevenue ? 'quarter' : 'ARR date'}: {metricName} vs trend-implied {metricName}
+      </h4>
+      <table style={{ borderCollapse: 'collapse', fontSize: 13, color: '#e2e8f0' }}>
+        <thead>
+          <tr>
+            <th style={cell}>Company</th>
+            <th style={cell}>{isRevenue ? 'Quarter' : 'Quarter (ARR date)'}</th>
+            <th style={num}>OpenRouter spend{isRevenue ? ' (quarter sum)' : ' (28-day trailing avg/day)'}</th>
+            <th style={num}>{metricName}</th>
+            <th style={num}>Trend-implied {isRevenue ? metricName.toLowerCase() : metricName}</th>
+            <th style={num}>Dollar variance</th>
+            <th style={num}>Percent variance from trend</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(r => (
+            <tr key={r.key}>
+              <td style={{ ...cell, color: r.color, fontWeight: 600 }}>{r.provider}</td>
+              <td style={cell}>{r.quarter}{r.date ? ` (${r.date})` : ''}{r.unverified ? ' *' : ''}{r.estimate ? ' †' : ''}</td>
+              <td style={num}>{'$' + (r.spend / 1e6).toFixed(2) + 'M'}</td>
+              <td style={num}>{metric(r.y)}</td>
+              <td style={num}>{metric(r.implied)}</td>
+              <td style={num}>{signedMetric(r.diff)}</td>
+              <td style={num}>{formatSignedPct(r.pct)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 6 }}>
+        Trend-implied value = the company&apos;s own linear (OLS) trend line, the line drawn on the chart for that company, evaluated at the row&apos;s OpenRouter spend. Dollar variance = reported − trend-implied; percent variance = dollar variance ÷ trend-implied. Points removed by clicking a dot are left out, exactly as in the chart&apos;s fit.
+        {!isRevenue && ' ARR points are dated observations, not quarterly totals, so there can be more than one row per quarter; the ARR date is shown in parentheses. * = unverified news report.'}
+        {isRevenue && ' OpenAI quarterly revenue figures are third-party estimates (†), not official reported revenue.'}
+        {' '}Projected Q4 2026 markers are not listed: they sit on the trend line by construction, so their variance is zero.
+      </p>
+    </div>
+  );
+}
+
 // Bottom panel on the correlation tabs: projected Q4 2026 Anthropic QUARTERLY
 // REVENUE in $B for both scenarios. Each projected Q4 spend/index total is
 // converted with the quarterly-revenue trend fit (reported quarterly revenue vs
@@ -2271,6 +2363,9 @@ export default function Dashboard() {
           const trend = isRevenue && trendRevFit
             ? trendFromFit(trendRevFit, 'spend', yKey, points.map(p => p.spend))
             : scatterTrend(points, 'spend', yKey, yKey);
+          // Fit parameters of the trend line drawn above (same OLS, same points), for
+          // the tooltip's variance-from-trend and the table below.
+          const trendFit = linearFit(points, 'spend', yKey);
           const rVal = formatCorrR(pearsonR(points, 'spend', yKey));
           const rText = points.length ? `${label} n = ${points.length}${rVal ? `, r = ${rVal}` : ''}` : '';
           const caption = isRevenue
@@ -2302,13 +2397,29 @@ export default function Dashboard() {
                       if (!row) return null;
                       const pointLabel = row.provider === 'openai' ? 'OpenAI' : 'Anthropic';
                       return (
-                        <div style={{ background: '#fff', border: '1px solid #ccc', padding: '6px 10px', fontSize: 12 }}>
+                        <div style={{ background: '#fff', color: '#111', border: '1px solid #ccc', padding: '6px 10px', fontSize: 12 }}>
                           <div>{pointLabel}{isRevenue ? ` ${row.quarter}` : ` ${row.date}`}</div>
                           <div>{xLabel}: {'$' + (Number(row.spend) / 1e6).toFixed(2) + 'M'}</div>
                           <div>{isRevenue ? `${row.projected ? 'Implied revenue (trend line)' : 'Quarterly revenue'}: $${Number(row.revenue).toFixed(3)}B` : `ARR: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
                           {!isRevenue && row.unverified && <div>Unverified: news report, Dec 3, 2026</div>}
                           {isRevenue && row.estimate && <div>Estimate, not official reported revenue</div>}
                           {isRevenue && row.source && <div>Source: {row.source}</div>}
+                          {(() => {
+                            if (row.projected || !trendFit) return null;
+                            const x = Number(row.spend);
+                            const reported = Number(row[yKey]);
+                            if (!Number.isFinite(x) || !Number.isFinite(reported)) return null;
+                            const implied = trendFit.intercept + trendFit.slope * x;
+                            const pct = varianceFromTrendPct(reported, implied);
+                            if (pct == null) return null;
+                            const fmt = v => (isRevenue ? '$' + v.toFixed(3) + 'B' : '$' + (v / 1e9).toFixed(2) + 'B');
+                            return (
+                              <div style={{ marginTop: 3, borderTop: '1px solid #ddd', paddingTop: 3 }}>
+                                <div><b>Variance from trend: {formatSignedPct(pct)}</b></div>
+                                <div style={{ color: '#555' }}>Trend-implied {isRevenue ? 'quarterly revenue' : 'ARR'}: {fmt(implied)} · reported: {fmt(reported)}</div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     }}
@@ -2346,6 +2457,19 @@ export default function Dashboard() {
                   sourceLabel="estimated OpenRouter spend"
                 />
               )}
+              <CorrVarianceTable
+                mode={orCorrMode}
+                rowsByProvider={{
+                  anthropic: (() => {
+                    const pts = isRevenue ? corrRevenuePoints.filter(p => p.provider === 'anthropic') : (corrArrByProvider.anthropic || []);
+                    return { points: pts, fit: linearFit(pts, 'spend', yKey) };
+                  })(),
+                  openai: (() => {
+                    const pts = isRevenue ? orOpenaiRevenuePoints : (corrArrByProvider.openai || []);
+                    return { points: pts, fit: linearFit(pts, 'spend', yKey) };
+                  })(),
+                }}
+              />
             </div>
           );
         })()
