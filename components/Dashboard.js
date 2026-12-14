@@ -823,6 +823,7 @@ export default function Dashboard() {
   const [consolidatedData, setConsolidatedData] = useState([]);
   const [modelDaily, setModelDaily] = useState([]);
   const [modelKeys, setModelKeys] = useState([]);
+  const [modelLabels, setModelLabels] = useState({});
   const [modelDebug, setModelDebug] = useState(null);
   const [categoryWeekly, setCategoryWeekly] = useState([]);
   const [categoryKeys, setCategoryKeys] = useState([]);
@@ -1048,6 +1049,7 @@ export default function Dashboard() {
           if (json.error) throw new Error(json.error);
           setModelDaily(json.daily || []);
           setModelKeys(json.models || []);
+          setModelLabels(json.labels || {});
           setModelDebug(json.sample_anthropic_slugs || null);
           // ensure new model keys start visible
           setVisible(prev => {
@@ -2294,9 +2296,9 @@ export default function Dashboard() {
               onClick={legendClick}
               formatter={legendFormatter}
               payload={modelKeys.map((model, i) => ({
-                value: model,
+                value: modelLabels[model] || model,
                 dataKey: vk(model),
-                color: MODEL_COLORS[i % MODEL_COLORS.length],
+                color: ASTRA_COLORS[model] || MODEL_COLORS[i % MODEL_COLORS.length],
                 type: 'rect',
               }))}
             />
@@ -2306,8 +2308,8 @@ export default function Dashboard() {
                   key={model}
                   dataKey={model}
                   stackId="a"
-                  fill={MODEL_COLORS[i % MODEL_COLORS.length]}
-                  name={model}
+                  fill={ASTRA_COLORS[model] || MODEL_COLORS[i % MODEL_COLORS.length]}
+                  name={modelLabels[model] || model}
                 />
               )
             ))}
