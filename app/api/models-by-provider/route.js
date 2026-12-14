@@ -10,6 +10,20 @@ const FORCE_INCLUDE = [
   'claude-mythos-5.1',
 ];
 
+// Display label for an Astra series, e.g. gpt-6.3-astra-20261211 -> "GPT-6.3 Astra".
+function astraLabel(model) {
+  const m = String(model).match(/^gpt-6(?:\.(\d+))?-astra(-pro)?-\d{8}$/);
+  if (!m) return null;
+  return `GPT-6${m[1] ? '.' + m[1] : ''} Astra${m[2] ? ' Pro' : ''}`;
+}
+
+// Sort key for GPT Astra releases: gpt-6-astra -> 6.0, gpt-6.2-astra -> 6.2, pro after base.
+function astraOrder(model) {
+  const m = model.match(/^gpt-6(?:\.(\d+))?-astra(-pro)?/);
+  if (!m) return 99;
+  return 6 + (m[1] ? Number(m[1]) / 10 : 0) + (m[2] ? 0.05 : 0);
+}
+
 // Known provider prefixes we support in the dropdown
 const SUPPORTED = [
   'anthropic', 'openai', 'deepseek', 'google', 'meta', 'x-ai', 'z-ai', 'tencent',
@@ -103,6 +117,19 @@ export async function GET(request) {
     }
     topModels = [...new Set(topModels)];
 
+    // Keep every OpenAI GPT Astra release (gpt-6-astra, gpt-6.2-astra, gpt-6.3-astra, ...)
+    // as its own series when it has rows in the selected window, even if it is outside
+    // the top N. Only models that actually appear in the data are added, so no empty
+    // series is created (there is no GPT-6.1 Astra). Pro variants stay separate models.
+    if (provider === 'openai') {
+      const astra = Object.keys(modelTotals)
+        .filter(m => /^gpt-6(?:\.\d+)?-astra(?:-pro)?-\d{8}$/.test(m) && modelTotals[m] > 0)
+        .sort((a, b) => astraOrder(a) - astraOrder(b));
+      for (const m of astra) {
+        if (!topModels.includes(m)) topModels.push(m);
+      }
+    }
+
     const daily = Object.values(byDate)
       .sort((a, b) => a.date.localeCompare(b.date))
       .map(d => {
@@ -132,6 +159,7 @@ export async function GET(request) {
       start_date: startStr,
       end_date: endStr,
       models,
+      labels: Object.fromEntries(models.map(m => [m, astraLabel(m)]).filter(([, v]) => v)),
       daily,
       sample_slugs: sampleSlugs,
       supported: SUPPORTED,

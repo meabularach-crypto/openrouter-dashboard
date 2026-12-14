@@ -98,6 +98,13 @@ function pairOpenAiQuarterlyRevenue(openaiQuarterSpend) {
   return points.sort((a, b) => a.quarter.localeCompare(b.quarter));
 }
 
+// Fixed colors for the OpenAI GPT Astra series on Model Mix by Provider, so each release
+// keeps its color regardless of rank. Chosen to differ from MODEL_COLORS.
+const ASTRA_COLORS = {
+  'gpt-6-astra-20260903': '#38bdf8',
+  'gpt-6.2-astra-20261117': '#facc15',
+  'gpt-6.3-astra-20261211': '#fb7185',
+};
 const MODEL_COLORS = [
   '#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6',
   '#1abc9c', '#e67e22', '#34495e', '#95a5a6', '#d35400',
@@ -833,6 +840,7 @@ export default function Dashboard() {
   const [providerKeys, setProviderKeys] = useState([]);
   const [modelByProviderDaily, setModelByProviderDaily] = useState([]);
   const [modelByProviderKeys, setModelByProviderKeys] = useState([]);
+  const [modelByProviderLabels, setModelByProviderLabels] = useState({});
   const [modelByProvider, setModelByProvider] = useState('deepseek');
   const [availableProviders, setAvailableProviders] = useState([]);
   const [showPercent, setShowPercent] = useState(false);
@@ -1112,6 +1120,7 @@ export default function Dashboard() {
           if (json.error) throw new Error(json.error);
           setModelByProviderDaily(json.daily || []);
           setModelByProviderKeys(json.models || []);
+          setModelByProviderLabels(json.labels || {});
           setVisible(prev => {
             const next = { ...prev };
             (json.models || []).forEach(m => { if (next[m] === undefined) next[m] = true; });
@@ -2316,9 +2325,9 @@ export default function Dashboard() {
               onClick={legendClick}
               formatter={legendFormatter}
               payload={modelByProviderKeys.map((model, i) => ({
-                value: model,
+                value: modelByProviderLabels[model] || model,
                 dataKey: vk(model),
-                color: MODEL_COLORS[i % MODEL_COLORS.length],
+                color: ASTRA_COLORS[model] || MODEL_COLORS[i % MODEL_COLORS.length],
                 type: 'rect',
               }))}
             />
@@ -2328,8 +2337,8 @@ export default function Dashboard() {
                   key={model}
                   dataKey={model}
                   stackId="a"
-                  fill={MODEL_COLORS[i % MODEL_COLORS.length]}
-                  name={model}
+                  fill={ASTRA_COLORS[model] || MODEL_COLORS[i % MODEL_COLORS.length]}
+                  name={modelByProviderLabels[model] || model}
                 />
               )
             ))}
