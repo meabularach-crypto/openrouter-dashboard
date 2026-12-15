@@ -5,6 +5,7 @@ const nextConfig = {
     // whole folder is bundled with the serverless function.
     outputFileTracingIncludes: {
       '/api/databricks': ['./data/databricks/snapshots/**/*'],
+      '/api/sentiment': ['./data/sentiment/snapshots/**/*'],
     },
   },
 };

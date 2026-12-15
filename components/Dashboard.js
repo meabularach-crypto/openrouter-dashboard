@@ -8,6 +8,7 @@ import {
 import { projectQ4_2026, projectArrTrailing28, weeklyToDaily, linearFit } from './q4Projection';
 import DatabricksPanel, { DBX_TABS, DBX_LOOKBACKS, isDbxTab, dbxBuildView, dbxCsvRows } from './DatabricksPanel';
 import ProviderSpendPanel, { PS_LOOKBACKS, psCsvRows } from './ProviderSpendPanel';
+import SentimentPanel from './SentimentPanel';
 
 // One stroke width for every line series and trend line, matching the Provider Spend tab's
 // dashed Total line (its maker lines were 2). Area outlines, bars and markers are unchanged.
@@ -906,6 +907,7 @@ export default function Dashboard() {
   // Databricks master tab. Own provider/lookback state so the shared Ramp/OpenRouter `days`
   // options (90/180/365/since 2025) are untouched; lookback here is in weeks.
   const [dbxData, setDbxData] = useState(null);
+  const [sentimentData, setSentimentData] = useState(null);
   const [dbxProvider, setDbxProvider] = useState('all');
   const [dbxLookback, setDbxLookback] = useState(12);
   const [dbxOssMetric, setDbxOssMetric] = useState('token');
@@ -1028,6 +1030,27 @@ export default function Dashboard() {
   }, [tab, rampTokenMode]);
 
   useEffect(() => {
+    if (tab !== 'sentiment' || sentimentData) return undefined;
+    let cancelled = false;
+    async function loadSentiment() {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/sentiment');
+        const json = await res.json();
+        if (json.error) throw new Error(json.error);
+        if (!cancelled) setSentimentData(json);
+      } catch (e) {
+        if (!cancelled) setError(e.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadSentiment();
+    return () => { cancelled = true; };
+  }, [tab, sentimentData]);
+
+  useEffect(() => {
     if (!isDbxTab(tab) || dbxData) return undefined;
     let cancelled = false;
     async function loadDbx() {
@@ -1072,6 +1095,11 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (tab === 'provider-spend') return undefined; // loaded by its own effect above
+    if (tab === 'sentiment') {
+      // Sentiment loads via its own effect.
+      if (sentimentData) setLoading(false);
+      return undefined;
+    }
     if (isDbxTab(tab)) {
       // Databricks tabs load via their own effect; don't run the OpenRouter loader for them.
       if (dbxData) setLoading(false);
@@ -1421,6 +1449,7 @@ export default function Dashboard() {
         <button style={tabStyle(source === 'openrouter')} onClick={() => { setSource('openrouter'); setTab('volume'); }}>OpenRouter</button>
         <button style={tabStyle(source === 'ramp')} onClick={() => { setSource('ramp'); setTab('ramp-adoption'); }}>Ramp</button>
         <button style={tabStyle(source === 'databricks')} onClick={() => { setSource('databricks'); setTab('dbx-token'); }}>Databricks</button>
+        <button style={tabStyle(source === 'sentiment')} onClick={() => { setSource('sentiment'); setTab('sentiment'); }}>Sentiment</button>
         <div style={{ width: 1, height: 24, background: '#ccc', margin: '0 8px' }} />
         {source === 'openrouter' && (
           <>
@@ -1511,7 +1540,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'provider-spend' && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && (
+      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'provider-spend' && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && tab !== 'sentiment' && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <label>Provider:&nbsp;
             <select value={provider} onChange={e => setProvider(e.target.value)}>
@@ -1670,7 +1699,9 @@ export default function Dashboard() {
         </div>
       )}
 
-      {isDbxTab(tab) ? (
+      {tab === 'sentiment' ? (
+        <SentimentPanel data={sentimentData} />
+      ) : isDbxTab(tab) ? (
         <DatabricksPanel data={dbxData} tab={tab} provider={dbxProvider} lookback={dbxLookback} ossMetric={dbxOssMetric} />
       ) : tab === 'provider-spend' ? (
         <ProviderSpendPanel data={psData} group={psGroup} />
