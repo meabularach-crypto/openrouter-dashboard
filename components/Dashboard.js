@@ -5,7 +5,7 @@ import {
   ComposedChart, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   ScatterChart, Scatter, ZAxis, BarChart, AreaChart, Area, LabelList, ReferenceDot,
 } from 'recharts';
-import { projectQ4_2026, weeklyToDaily, linearFit } from './q4Projection';
+import { projectQ4_2026, projectArrTrailing28, weeklyToDaily, linearFit } from './q4Projection';
 import DatabricksPanel, { DBX_TABS, DBX_LOOKBACKS, isDbxTab, dbxBuildView, dbxCsvRows } from './DatabricksPanel';
 import ProviderSpendPanel, { PS_LOOKBACKS, psCsvRows } from './ProviderSpendPanel';
 
@@ -539,8 +539,49 @@ function CorrVarianceTable({ mode, rowsByProvider }) {
         Trend-implied value = the selected company&apos;s linear (OLS) trend line, the line drawn on the chart, evaluated at the row&apos;s OpenRouter spend. Dollar variance = reported − trend-implied; percent variance = dollar variance ÷ trend-implied. Points removed by clicking a dot are left out, exactly as in the chart&apos;s fit.
         {!isRevenue && ' ARR points are dated observations, not quarterly totals, so there can be more than one row per quarter; the ARR date is shown in parentheses. * = unverified news report.'}
         {isRevenue && ' OpenAI quarterly revenue figures are third-party estimates (†), not official reported revenue.'}
-        {' '}Projected Q4 2026 markers are not listed: they sit on the trend line by construction, so their variance is zero.
+        {' '}Projected markers (Q4 2026 in revenue mode, ARR at Dec 31, 2026 in ARR mode) are not listed: they sit on the trend line by construction, so their variance is zero.
       </p>
+    </div>
+  );
+}
+
+// Projected ARR markers on the ARR scatter. X = projected trailing 28-day average
+// daily spend as of Dec 31, 2026; Y = ARR implied by the company's ARR trend line at
+// that X, so each marker sits on the trend line. Separate from the historical points.
+function arrProjectionMarkers(fit, flatX, growthX, provider) {
+  if (!fit) return [];
+  const mk = (x, scenario, key) => (x != null && Number.isFinite(x)
+    ? { spend: x, arr: fit.intercept + fit.slope * x, provider, date: `Dec 31, 2026 (projected, ${scenario})`, projected: true, scenario: key, label: `ARR Dec 31, 2026 (projected): ${scenario}` }
+    : null);
+  return [mk(flatX, 'flat hold', 'flat'), mk(growthX, 'trailing-2wk growth', 'growth')].filter(Boolean);
+}
+
+// ARR-mode counterpart of Q4ProjectionPanel: projected ARR as of Dec 31, 2026 for
+// both scenarios, converted from the projected trailing 28-day spend with the
+// company's ARR trend line (fit on historical ARR points only).
+function ArrProjectionPanel({ proj, flatArr, growthArr, fitPoints, company }) {
+  if (!proj) return null;
+  const fmtB = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : '$' + (Number(v) / 1e9).toFixed(2) + 'B');
+  const fmtM = (v) => (v == null || !Number.isFinite(Number(v)) ? '—' : '$' + (Number(v) / 1e6).toFixed(2) + 'M');
+  const pct = proj.growth != null ? `${proj.growth >= 0 ? '+' : ''}${(proj.growth * 100).toFixed(1)}%` : '—';
+  return (
+    <div data-testid="arr-projection-panel" style={{ marginTop: 12, padding: '10px 14px', background: '#1e293b', border: '1px solid #334155', borderRadius: 8, color: '#e2e8f0', fontSize: 13 }}>
+      <div style={{ fontWeight: 600, marginBottom: 6 }}>
+        Projected {company} ARR as of Dec 31, 2026 <span style={{ fontWeight: 400, color: '#94a3b8' }}>· from estimated OpenRouter spend, converted with the ARR trend line</span>
+      </div>
+      <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', fontSize: 15 }}>
+        <div><span style={{ color: Q4_FLAT_COLOR }}>◇</span> (a) Flat hold: <b>{fmtB(flatArr)} projected ARR</b></div>
+        <div><span style={{ color: Q4_GROWTH_COLOR }}>★</span> (b) Trailing-2wk growth: <b>{fmtB(growthArr)} projected ARR</b></div>
+      </div>
+      <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 6, color: '#cbd5e1', fontSize: 12 }}>
+        <span>Data through {formatIsoDate(proj.latestDate)}</span>
+        <span>{proj.daysRemaining} days remaining to Dec 31 after latest data</span>
+        <span>Trailing-14-day YoY growth: {pct}</span>
+        <span>Projected trailing 28-day spend at Dec 31: flat {fmtM(proj.flatX)}, growth {fmtM(proj.growthX)}</span>
+      </div>
+      <div style={{ marginTop: 6, color: '#94a3b8', fontSize: 11, lineHeight: 1.4 }}>
+        Target: ARR as of Dec 31, 2026 (end of Q4). The ARR chart&apos;s X is the trailing 28-day average daily estimated OpenRouter spend, so each scenario projects that average over {formatIsoDate(proj.windowStart)} to Dec 31, 2026: actual daily spend through the latest data, then projected days. (a) Flat hold carries the latest daily value through Dec 31. (b) Trailing-2wk growth: g = last 14 days vs the same 14 dates a year earlier; each remaining day = that date&apos;s value one year earlier × (1 + g). Each projected X is converted to ARR with the ARR trend line fit on the {fitPoints != null ? fitPoints + ' ' : ''}historical ARR points only (projected points are excluded from the fit). Not reported ARR. Recomputed from the loaded data on every load.
+      </div>
     </div>
   );
 }
@@ -2381,6 +2422,16 @@ export default function Dashboard() {
           // Fit parameters of the trend line drawn above (same OLS, same points), for
           // the tooltip's variance-from-trend and the table below.
           const trendFit = linearFit(points, 'spend', yKey);
+          // ARR mode: project the trailing 28-day spend as of Dec 31, 2026 under both
+          // scenarios and convert it with this company's ARR trend fit (historical
+          // ARR points only). Markers are separate and never enter the fit.
+          const arrProj = !isRevenue
+            ? projectArrTrailing28((corrSpend[provider] || []).map(d => ({ date: d.date, value: d.spend })))
+            : null;
+          const arrMarkers = arrProj && trendFit
+            ? arrProjectionMarkers(trendFit, arrProj.flatX, arrProj.growthX, provider)
+            : [];
+          const arrAt = (x) => (trendFit && x != null && Number.isFinite(x) ? trendFit.intercept + trendFit.slope * x : null);
           const rVal = formatCorrR(pearsonR(points, 'spend', yKey));
           const rText = points.length ? `${label} n = ${points.length}${rVal ? `, r = ${rVal}` : ''}` : '';
           const caption = isRevenue
@@ -2415,7 +2466,7 @@ export default function Dashboard() {
                         <div style={{ background: '#fff', color: '#111', border: '1px solid #ccc', padding: '6px 10px', fontSize: 12 }}>
                           <div>{pointLabel}{isRevenue ? ` ${row.quarter}` : ` ${row.date}`}</div>
                           <div>{xLabel}: {'$' + (Number(row.spend) / 1e6).toFixed(2) + 'M'}</div>
-                          <div>{isRevenue ? `${row.projected ? 'Implied revenue (trend line)' : 'Quarterly revenue'}: $${Number(row.revenue).toFixed(3)}B` : `ARR: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
+                          <div>{isRevenue ? `${row.projected ? 'Implied revenue (trend line)' : 'Quarterly revenue'}: $${Number(row.revenue).toFixed(3)}B` : `${row.projected ? 'Implied ARR (trend line)' : 'ARR'}: $${(Number(row.arr) / 1e9).toFixed(1)}B`}</div>
                           {!isRevenue && row.unverified && <div>Unverified: news report, Dec 3, 2026</div>}
                           {isRevenue && row.estimate && <div>Estimate, not official reported revenue</div>}
                           {isRevenue && row.source && <div>Source: {row.source}</div>}
@@ -2455,6 +2506,16 @@ export default function Dashboard() {
                       <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_GROWTH_COLOR} dx={10} dy={24} />} />
                     </Scatter>
                   )}
+                  {arrMarkers.filter(m => m.scenario === 'flat').length > 0 && (
+                    <Scatter name="ARR Dec 31, 2026 (projected): flat hold" data={arrMarkers.filter(m => m.scenario === 'flat')} fill={Q4_FLAT_COLOR} legendType="diamond" shape={HollowDiamond} hide={isSeriesHidden('or-corr', 'ARR Dec 31, 2026 (projected): flat hold')}>
+                      <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_FLAT_COLOR} dx={-14} dy={-12} />} />
+                    </Scatter>
+                  )}
+                  {arrMarkers.filter(m => m.scenario === 'growth').length > 0 && (
+                    <Scatter name="ARR Dec 31, 2026 (projected): trailing-2wk growth" data={arrMarkers.filter(m => m.scenario === 'growth')} fill={Q4_GROWTH_COLOR} legendType="star" shape={FilledStar} hide={isSeriesHidden('or-corr', 'ARR Dec 31, 2026 (projected): trailing-2wk growth')}>
+                      <LabelList dataKey="label" content={(props) => <Q4MarkerLabel {...props} color={Q4_GROWTH_COLOR} dx={10} dy={24} />} />
+                    </Scatter>
+                  )}
                 </ScatterChart>
               </ResponsiveContainer>
               <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>{caption}</p>
@@ -2463,6 +2524,21 @@ export default function Dashboard() {
                   Q4 2026 (projected) markers: X = projected Q4 spend; Y = revenue implied by the trend line at that X ({orMarkers.map(m => `${m.scenario === 'flat' ? 'flat hold' : 'trailing-2wk growth'}: $${(m.spend / 1e6).toFixed(1)}M → $${m.revenue.toFixed(2)}B`).join('; ')}). Not reported revenue.
                 </p>
               )}
+              {!isRevenue && arrMarkers.length > 0 && (
+                <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                  ARR (projected) markers: X = projected trailing 28-day average daily spend at Dec 31, 2026; Y = ARR implied by the ARR trend line at that X ({arrMarkers.map(m => `${m.scenario === 'flat' ? 'flat hold' : 'trailing-2wk growth'}: $${(m.spend / 1e6).toFixed(2)}M → $${(m.arr / 1e9).toFixed(2)}B`).join('; ')}). Not reported ARR.
+                </p>
+              )}
+              {!isRevenue && (
+                <ArrProjectionPanel
+                  proj={arrProj}
+                  flatArr={arrAt(arrProj ? arrProj.flatX : null)}
+                  growthArr={arrAt(arrProj ? arrProj.growthX : null)}
+                  fitPoints={points.length}
+                  company={provider === 'openai' ? 'OpenAI' : 'Anthropic'}
+                />
+              )}
+              {isRevenue && (
               <Q4ProjectionPanel
                 proj={orProj}
                 flatRevenueB={impliedQ4Revenue(orRevFit, orProj ? orProj.flatTotal : null)}
@@ -2472,6 +2548,7 @@ export default function Dashboard() {
                 company={provider === 'openai' ? 'OpenAI' : 'Anthropic'}
                 estimateNote={provider === 'openai' ? 'OpenAI quarterly revenue figures in the fit are third-party estimates (The Latent, Danske, press / investor figures, CFO interview), not official reported revenue.' : null}
               />
+              )}
               <CorrVarianceTable
                 mode={orCorrMode}
                 rowsByProvider={{

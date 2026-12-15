@@ -121,3 +121,77 @@ export function linearFit(points, xKey, yKey) {
   const slope = (n * sumXY - sumX * sumY) / denom;
   return { slope, intercept: (sumY - slope * sumX) / n };
 }
+
+// ARR-mode projection on the OpenRouter Correlation tab.
+// The ARR scatter's X is the trailing 28-day average daily estimated spend, so the
+// projection targets that same X as of the end of the current quarter (Dec 31, 2026):
+// the average daily spend over Dec 4-31, 2026, mixing actual days through the latest
+// data with projected days after it.
+//  - Flat hold: every remaining day = the latest daily value.
+//  - Trailing-2wk growth: same rule as projectQ4_2026. g = sum(last 14 days) /
+//    sum(same 14 dates a year earlier) - 1; each remaining day = that date's value
+//    one year earlier * (1 + g).
+// daily: [{ date, value }] of daily estimated spend. Returns null if data is missing
+// or the latest date is outside Q4 2026.
+export function projectArrTrailing28(daily) {
+  const rows = (daily || [])
+    .filter(d => d && typeof d.date === 'string' && d.value != null && Number.isFinite(Number(d.value)))
+    .map(d => ({ date: d.date, value: Number(d.value) }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (!rows.length) return null;
+  const byDate = new Map(rows.map(r => [r.date, r.value]));
+  const latest = rows[rows.length - 1];
+  if (latest.date < Q4_2026_START || latest.date > Q4_2026_END) return null;
+
+  const remaining = [];
+  for (let d = addDaysIso(latest.date, 1); d <= Q4_2026_END; d = addDaysIso(d, 1)) remaining.push(d);
+
+  let trailing14 = 0, yearAgo14 = 0, nCur = 0, nPrior = 0;
+  for (let i = 0; i < 14; i++) {
+    const d = addDaysIso(latest.date, -i);
+    if (byDate.has(d)) { trailing14 += byDate.get(d); nCur += 1; }
+    const prev = yearAgoIso(d);
+    if (byDate.has(prev)) { yearAgo14 += byDate.get(prev); nPrior += 1; }
+  }
+  const growth = nCur === 14 && nPrior === 14 && yearAgo14 > 0 ? trailing14 / yearAgo14 - 1 : null;
+
+  const flat = new Map(byDate);
+  const grow = new Map(byDate);
+  let missingYearAgo = 0;
+  for (const d of remaining) {
+    flat.set(d, latest.value);
+    const prev = byDate.get(yearAgoIso(d));
+    if (growth != null) {
+      if (prev == null) missingYearAgo += 1;
+      grow.set(d, (prev == null ? latest.value : prev) * (1 + growth));
+    }
+  }
+  const avg28 = (map) => {
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < 28; i++) {
+      const d = addDaysIso(Q4_2026_END, -i);
+      if (map.has(d)) { sum += map.get(d); n += 1; }
+    }
+    return n === 28 ? sum / 28 : null;
+  };
+  let latestT28 = 0;
+  let latestN = 0;
+  for (let i = 0; i < 28; i++) {
+    const d = addDaysIso(latest.date, -i);
+    if (byDate.has(d)) { latestT28 += byDate.get(d); latestN += 1; }
+  }
+
+  return {
+    targetDate: Q4_2026_END,
+    windowStart: addDaysIso(Q4_2026_END, -27),
+    latestDate: latest.date,
+    lastDaily: latest.value,
+    daysRemaining: remaining.length,
+    growth,
+    missingYearAgo,
+    latestTrailing28: latestN === 28 ? latestT28 / 28 : null,
+    flatX: avg28(flat),
+    growthX: growth != null ? avg28(grow) : null,
+  };
+}
