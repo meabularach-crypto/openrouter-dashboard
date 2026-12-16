@@ -9,6 +9,7 @@ import { projectQ4_2026, projectArrTrailing28, weeklyToDaily, linearFit } from '
 import DatabricksPanel, { DBX_TABS, DBX_LOOKBACKS, isDbxTab, dbxBuildView, dbxCsvRows } from './DatabricksPanel';
 import ProviderSpendPanel, { PS_LOOKBACKS, psCsvRows } from './ProviderSpendPanel';
 import SentimentPanel from './SentimentPanel';
+import ProviderModelSpendPanel, { pmsCsvRows } from './ProviderModelSpendPanel';
 
 // One stroke width for every line series and trend line, matching the Provider Spend tab's
 // dashed Total line (its maker lines were 2). Area outlines, bars and markers are unchanged.
@@ -917,6 +918,9 @@ export default function Dashboard() {
   const [psProvider, setPsProvider] = useState('all');
   const [psLookback, setPsLookback] = useState('84');
   const [psGroup, setPsGroup] = useState('makers');
+  const [pmsData, setPmsData] = useState(null);
+  const [pmsLookback, setPmsLookback] = useState('84');
+  const [pmsSelection, setPmsSelection] = useState({ selected: [], grain: 'daily' });
 
   const [visible, setVisible] = useState({
     tokens: true, trailing7: true, trailing28: true,
@@ -1073,6 +1077,28 @@ export default function Dashboard() {
   }, [tab, dbxData]);
 
   useEffect(() => {
+    if (tab !== 'provider-model-spend') return undefined;
+    let cancelled = false;
+    async function loadPms() {
+      // Keep the panel mounted on lookback changes so the user's provider/model
+      // selection is preserved (the dashboard shows "Loading…" while loading).
+      if (!pmsData) setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch(`/api/provider-model-spend?days=${pmsLookback}`);
+        const json = await res.json();
+        if (!cancelled) setPmsData(json);
+      } catch (e) {
+        if (!cancelled) setError(e.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadPms();
+    return () => { cancelled = true; };
+  }, [tab, pmsLookback]);
+
+  useEffect(() => {
     if (tab !== 'provider-spend') return undefined;
     let cancelled = false;
     async function loadPs() {
@@ -1095,6 +1121,10 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (tab === 'provider-spend') return undefined; // loaded by its own effect above
+    if (tab === 'provider-model-spend') {
+      if (pmsData) setLoading(false);
+      return undefined;
+    }
     if (tab === 'sentiment') {
       // Sentiment loads via its own effect.
       if (sentimentData) setLoading(false);
@@ -1352,6 +1382,9 @@ export default function Dashboard() {
     else if (tab === 'provider-spend') {
       downloadCSV(`provider_spend_${psProvider}_${psLookback}_${psGroup}.csv`, psCsvRows(psData, psGroup));
     }
+    else if (tab === 'provider-model-spend') {
+      downloadCSV(`provider_model_spend_${pmsLookback}_${pmsSelection.grain}.csv`, pmsCsvRows(pmsData, pmsSelection.selected, pmsSelection.grain));
+    }
     else if (tab === 'corr') {
       if (orCorrMode === 'revenue') {
         downloadCSV('correlation_quarterly_revenue.csv', provider === 'openai' ? orOpenaiRevenuePoints : corrRevenuePoints.filter(p => p.provider === provider));
@@ -1464,6 +1497,7 @@ export default function Dashboard() {
             <button style={tabStyle(tab === 'providers')} onClick={() => setTab('providers')}>Providers</button>
             <button style={tabStyle(tab === 'open-weight')} onClick={() => setTab('open-weight')}>Open-Weight Share</button>
             <button style={tabStyle(tab === 'provider-spend')} onClick={() => setTab('provider-spend')}>Provider Spend</button>
+            <button style={tabStyle(tab === 'provider-model-spend')} onClick={() => setTab('provider-model-spend')}>Provider Model Spend</button>
           </>
         )}
         {source === 'ramp' && (
@@ -1540,7 +1574,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'provider-spend' && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && tab !== 'sentiment' && (
+      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'provider-spend' && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && tab !== 'sentiment' && tab !== 'provider-model-spend' && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <label>Provider:&nbsp;
             <select value={provider} onChange={e => setProvider(e.target.value)}>
@@ -1705,6 +1739,8 @@ export default function Dashboard() {
         <DatabricksPanel data={dbxData} tab={tab} provider={dbxProvider} lookback={dbxLookback} ossMetric={dbxOssMetric} />
       ) : tab === 'provider-spend' ? (
         <ProviderSpendPanel data={psData} group={psGroup} />
+      ) : tab === 'provider-model-spend' ? (
+        <ProviderModelSpendPanel data={pmsData} lookback={pmsLookback} onLookbackChange={setPmsLookback} onSelectionChange={setPmsSelection} />
       ) : tab === 'categories' ? (
         categoryWeekly.length === 0 ? <div style={{ padding: 20 }}>No category data</div> :
         <ResponsiveContainer width="100%" height={520}>
