@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   RANKINGS, MODELS, PROMPT_SHARE, loadModelsIndex, priceModels, isStealth,
 } from '../../../lib/openrouterListPrice';
+import { astraModelsWithData, astraColor } from '../../../lib/astraModels';
 
 // OpenRouter "Provider Spend" tab: a LIST-PRICE CEILING ESTIMATE of daily dollar spend on
 // OpenRouter models. It uses OpenRouter data only. No Ramp prices are used anywhere here.
@@ -185,6 +186,16 @@ export async function GET(req) {
     }
     const topModels = Object.entries(modelUsdTotals).sort((a, b) => b[1] - a[1]).map(([sl]) => sl);
     const shownModels = topModels.slice(0, TOP_MODEL_SERIES);
+    // Keep every OpenAI GPT Astra release (gpt-6-astra, gpt-6.2-astra, gpt-6.3-astra, ...)
+    // as its own line in the "by model" view when it has priced spend in the selected
+    // window, even if it is outside the top 8 by spend (same rule as the Model Mix tabs).
+    // Only models present in the data are added, so no empty series is created
+    // (there is no GPT-6.1 Astra). Everything else stays in "All other models".
+    if (provider !== 'anthropic') {
+      for (const m of astraModelsWithData(modelUsdTotals)) {
+        if (!shownModels.includes(m)) shownModels.push(m);
+      }
+    }
     const OTHER_MODELS = 'All other models';
     const bySlug = Object.fromEntries(covered.map(m => [m.slug, m]));
     const labelModel = sl => (bySlug[sl] ? modelName(bySlug[sl]) : sl);
@@ -287,7 +298,9 @@ export async function GET(req) {
       daily_by_maker: dailyByMaker,
       daily_by_model: dailyByModel,
       makers: [...MAKERS, 'Total'],
-      models: [...shownModels.map(modelLabel), ...(topModels.length > shownModels.length ? [OTHER_MODELS] : []), 'Total'],
+      models: [...shownModels.map(modelLabel), ...(dailyByModel.some(r => r[OTHER_MODELS] != null) ? [OTHER_MODELS] : []), 'Total'],
+      // label -> fixed color for Astra series (others keep the panel's palette by index)
+      model_colors: Object.fromEntries(shownModels.filter(sl => astraColor(sl)).map(sl => [modelLabel(sl), astraColor(sl)])),
       latest_week: latestWeek,
       model_prices: covered.map(m => ({
         rank: m.rank, slug: m.slug, id: m.id, maker: m.maker, tokens: m.tokens,

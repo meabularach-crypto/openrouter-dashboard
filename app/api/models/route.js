@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { astraLabel, astraModelsWithData } from '../../../lib/astraModels';
 
 // Models we always want broken out as their own series (when present)
 const FORCE_INCLUDE = [
@@ -7,20 +8,6 @@ const FORCE_INCLUDE = [
   'claude-mythos-5.2',
   'claude-mythos-5-2',
 ];
-
-// Display label for an Astra series, e.g. gpt-6.3-astra-20261211 -> "GPT-6.3 Astra".
-function astraLabel(model) {
-  const m = String(model).match(/^gpt-6(?:\.(\d+))?-astra(-pro)?-\d{8}$/);
-  if (!m) return null;
-  return `GPT-6${m[1] ? '.' + m[1] : ''} Astra${m[2] ? ' Pro' : ''}`;
-}
-
-// Sort key for GPT Astra releases: gpt-6-astra -> 6.0, gpt-6.2-astra -> 6.2, pro after base.
-function astraOrder(model) {
-  const m = model.match(/^gpt-6(?:\.(\d+))?-astra(-pro)?/);
-  if (!m) return 99;
-  return 6 + (m[1] ? Number(m[1]) / 10 : 0) + (m[2] ? 0.05 : 0);
-}
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
@@ -116,9 +103,7 @@ export async function GET(request) {
     // the top 8 (same rule as Model Mix by Provider). Only models that actually appear
     // in the data are added, so no empty series is created (there is no GPT-6.1 Astra).
     if (provider === 'openai') {
-      const astra = Object.keys(modelTotals)
-        .filter(m => /^gpt-6(?:\.\d+)?-astra(?:-pro)?-\d{8}$/.test(m) && modelTotals[m] > 0)
-        .sort((a, b) => astraOrder(a) - astraOrder(b));
+      const astra = astraModelsWithData(modelTotals);
       for (const m of astra) {
         if (!topModels.includes(m)) topModels.push(m);
       }

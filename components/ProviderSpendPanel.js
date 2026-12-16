@@ -86,7 +86,8 @@ export default function ProviderSpendPanel({ data, group }) {
   const makerFilter = data.provider === 'openai' ? 'OpenAI' : data.provider === 'anthropic' ? 'Anthropic' : 'all models';
   const cov = data.meta?.coverage || {};
   const lw = data.latest_week;
-  const colorFor = (k, i) => (k === 'Total' ? TOTAL_COLOR : MAKER_COLORS[k] || SERIES_COLORS[i % SERIES_COLORS.length]);
+  const modelColors = (group === 'models' && data.model_colors) || {};
+  const colorFor = (k, i) => (k === 'Total' ? TOTAL_COLOR : modelColors[k] || MAKER_COLORS[k] || SERIES_COLORS[i % SERIES_COLORS.length]);
   const covPct = cov.selected_tokens ? (100 * cov.priced_tokens / cov.selected_tokens).toFixed(1) : null;
   const cell = { padding: '4px 10px', borderBottom: '1px solid #334155', textAlign: 'left' };
   const num = { ...cell, textAlign: 'right' };
