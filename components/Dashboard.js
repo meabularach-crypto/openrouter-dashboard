@@ -10,6 +10,7 @@ import DatabricksPanel, { DBX_TABS, DBX_LOOKBACKS, isDbxTab, dbxBuildView, dbxCs
 import ProviderSpendPanel, { PS_LOOKBACKS, psCsvRows } from './ProviderSpendPanel';
 import SentimentPanel from './SentimentPanel';
 import ProviderModelSpendPanel, { pmsCsvRows } from './ProviderModelSpendPanel';
+import OpenClosedPricingPanel, { ocpCsvRows } from './OpenClosedPricingPanel';
 
 // One stroke width for every line series and trend line, matching the Provider Spend tab's
 // dashed Total line (its maker lines were 2). Area outlines, bars and markers are unchanged.
@@ -920,6 +921,8 @@ export default function Dashboard() {
   const [psGroup, setPsGroup] = useState('makers');
   const [pmsData, setPmsData] = useState(null);
   const [pmsLookback, setPmsLookback] = useState('84');
+  const [ocpData, setOcpData] = useState(null);
+  const [ocpLookback, setOcpLookback] = useState('since2025');
   const [pmsSelection, setPmsSelection] = useState({ selected: [], grain: 'daily' });
 
   const [visible, setVisible] = useState({
@@ -1120,7 +1123,31 @@ export default function Dashboard() {
   }, [tab, psProvider, psLookback]);
 
   useEffect(() => {
+    if (tab !== 'open-closed-pricing') return undefined;
+    let cancelled = false;
+    async function loadOcp() {
+      if (!ocpData) setLoading(true);
+      setError(null);
+      try {
+        const res = await fetch('/api/open-closed-pricing');
+        const json = await res.json();
+        if (!cancelled) setOcpData(json);
+      } catch (e) {
+        if (!cancelled) setError(e.message);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    loadOcp();
+    return () => { cancelled = true; };
+  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
     if (tab === 'provider-spend') return undefined; // loaded by its own effect above
+    if (tab === 'open-closed-pricing') {
+      if (ocpData) setLoading(false);
+      return undefined;
+    }
     if (tab === 'provider-model-spend') {
       if (pmsData) setLoading(false);
       return undefined;
@@ -1385,6 +1412,9 @@ export default function Dashboard() {
     else if (tab === 'provider-model-spend') {
       downloadCSV(`provider_model_spend_${pmsLookback}_${pmsSelection.grain}.csv`, pmsCsvRows(pmsData, pmsSelection.selected, pmsSelection.grain));
     }
+    else if (tab === 'open-closed-pricing') {
+      downloadCSV(`open_vs_closed_pricing_${ocpLookback}.csv`, ocpCsvRows(ocpData, ocpLookback));
+    }
     else if (tab === 'corr') {
       if (orCorrMode === 'revenue') {
         downloadCSV('correlation_quarterly_revenue.csv', provider === 'openai' ? orOpenaiRevenuePoints : corrRevenuePoints.filter(p => p.provider === provider));
@@ -1498,6 +1528,7 @@ export default function Dashboard() {
             <button style={tabStyle(tab === 'open-weight')} onClick={() => setTab('open-weight')}>Open-Weight Share</button>
             <button style={tabStyle(tab === 'provider-spend')} onClick={() => setTab('provider-spend')}>Provider Spend</button>
             <button style={tabStyle(tab === 'provider-model-spend')} onClick={() => setTab('provider-model-spend')}>Provider Model Spend</button>
+            <button style={tabStyle(tab === 'open-closed-pricing')} onClick={() => setTab('open-closed-pricing')}>Open vs Closed Pricing</button>
           </>
         )}
         {source === 'ramp' && (
@@ -1574,7 +1605,7 @@ export default function Dashboard() {
         </div>
       )}
 
-      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'provider-spend' && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && tab !== 'sentiment' && tab !== 'provider-model-spend' && (
+      {!isDbxTab(tab) && !isRampTab(tab) && tab !== 'provider-spend' && tab !== 'consolidated' && tab !== 'categories' && tab !== 'providers' && tab !== 'models-by-provider' && tab !== 'sentiment' && tab !== 'provider-model-spend' && tab !== 'open-closed-pricing' && (
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <label>Provider:&nbsp;
             <select value={provider} onChange={e => setProvider(e.target.value)}>
@@ -1741,6 +1772,8 @@ export default function Dashboard() {
         <ProviderSpendPanel data={psData} group={psGroup} />
       ) : tab === 'provider-model-spend' ? (
         <ProviderModelSpendPanel data={pmsData} lookback={pmsLookback} onLookbackChange={setPmsLookback} onSelectionChange={setPmsSelection} />
+      ) : tab === 'open-closed-pricing' ? (
+        <OpenClosedPricingPanel data={ocpData} lookback={ocpLookback} onLookbackChange={setOcpLookback} />
       ) : tab === 'categories' ? (
         categoryWeekly.length === 0 ? <div style={{ padding: 20 }}>No category data</div> :
         <ResponsiveContainer width="100%" height={520}>

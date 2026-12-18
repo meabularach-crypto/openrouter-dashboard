@@ -1,0 +1,305 @@
+{
+ "source": {
+  "report": "State of AI 2026",
+  "publisher": "OpenRouter",
+  "author": "Peter Walker",
+  "status": "Published December 2026.",
+  "page_url": "https://openrouter.ai/state-of-ai/2026",
+  "json_url": "https://openrouter.ai/state-of-ai-2026.json",
+  "figure": "Fig. V.1",
+  "figure_title": "Blended price per 1M tokens fell 84%",
+  "figure_subtitle": "Weekly spend per 1M paid tokens, Jan\u2013Nov.",
+  "figure_url": "https://openrouter.ai/state-of-ai/2026#fig-V.1",
+  "chart_id": "III.1",
+  "view": "Open / Closed",
+  "unit": "usd",
+  "unit_label": "USD per 1M paid tokens (weekly spend / 1M paid tokens)",
+  "report_coverage": "OpenRouter, all models, Dec 2024 to 30 Nov 2026",
+  "data_through": "2026-11-30",
+  "snapshot_sha256": "18a1f1d5133ece4f958b713da04f7062658153d22d27a2c943b8ad9bb9d0a878"
+ },
+ "weeks": [
+  {
+   "week": "2026-01-05",
+   "open": 0.273682,
+   "closed": 1.19234,
+   "overall": 0.879883
+  },
+  {
+   "week": "2026-01-12",
+   "open": 0.295469,
+   "closed": 1.196941,
+   "overall": 0.919621
+  },
+  {
+   "week": "2026-01-19",
+   "open": 0.270352,
+   "closed": 1.158545,
+   "overall": 0.858883
+  },
+  {
+   "week": "2026-01-26",
+   "open": 0.279241,
+   "closed": 1.073543,
+   "overall": 0.770654
+  },
+  {
+   "week": "2026-02-02",
+   "open": 0.245652,
+   "closed": 1.047647,
+   "overall": 0.737045
+  },
+  {
+   "week": "2026-02-09",
+   "open": 0.235399,
+   "closed": 1.105618,
+   "overall": 0.766548
+  },
+  {
+   "week": "2026-02-16",
+   "open": 0.25478,
+   "closed": 1.122961,
+   "overall": 0.761283
+  },
+  {
+   "week": "2026-02-23",
+   "open": 0.251999,
+   "closed": 1.178432,
+   "overall": 0.792346
+  },
+  {
+   "week": "2026-03-02",
+   "open": 0.260243,
+   "closed": 1.140357,
+   "overall": 0.798132
+  },
+  {
+   "week": "2026-03-09",
+   "open": 0.25872,
+   "closed": 1.073382,
+   "overall": 0.763455
+  },
+  {
+   "week": "2026-03-16",
+   "open": 0.245043,
+   "closed": 1.009664,
+   "overall": 0.738582
+  },
+  {
+   "week": "2026-03-23",
+   "open": 0.248976,
+   "closed": 0.847317,
+   "overall": 0.649941
+  },
+  {
+   "week": "2026-03-30",
+   "open": 0.246792,
+   "closed": 0.819996,
+   "overall": 0.627973
+  },
+  {
+   "week": "2026-04-06",
+   "open": 0.276619,
+   "closed": 1.014017,
+   "overall": 0.732781
+  },
+  {
+   "week": "2026-04-13",
+   "open": 0.272806,
+   "closed": 1.020859,
+   "overall": 0.730478
+  },
+  {
+   "week": "2026-04-20",
+   "open": 0.271292,
+   "closed": 1.067483,
+   "overall": 0.742073
+  },
+  {
+   "week": "2026-04-27",
+   "open": 0.264781,
+   "closed": 1.101292,
+   "overall": 0.723283
+  },
+  {
+   "week": "2026-05-04",
+   "open": 0.261848,
+   "closed": 1.060759,
+   "overall": 0.684967
+  },
+  {
+   "week": "2026-05-11",
+   "open": 0.242529,
+   "closed": 1.135839,
+   "overall": 0.679409
+  },
+  {
+   "week": "2026-05-18",
+   "open": 0.218909,
+   "closed": 1.18996,
+   "overall": 0.68826
+  },
+  {
+   "week": "2026-05-25",
+   "open": 0.222994,
+   "closed": 1.232828,
+   "overall": 0.709289
+  },
+  {
+   "week": "2026-06-01",
+   "open": 0.194666,
+   "closed": 1.158298,
+   "overall": 0.602556
+  },
+  {
+   "week": "2026-06-08",
+   "open": 0.182842,
+   "closed": 1.187316,
+   "overall": 0.600931
+  },
+  {
+   "week": "2026-06-15",
+   "open": 0.218728,
+   "closed": 1.191549,
+   "overall": 0.577741
+  },
+  {
+   "week": "2026-06-22",
+   "open": 0.225857,
+   "closed": 1.229174,
+   "overall": 0.611789
+  },
+  {
+   "week": "2026-06-29",
+   "open": 0.216512,
+   "closed": 1.224248,
+   "overall": 0.590462
+  },
+  {
+   "week": "2026-07-06",
+   "open": 0.2002,
+   "closed": 1.214031,
+   "overall": 0.547346
+  },
+  {
+   "week": "2026-07-13",
+   "open": 0.202676,
+   "closed": 1.250048,
+   "overall": 0.569101
+  },
+  {
+   "week": "2026-07-20",
+   "open": 0.226061,
+   "closed": 1.126221,
+   "overall": 0.531599
+  },
+  {
+   "week": "2026-07-27",
+   "open": 0.222701,
+   "closed": 0.934597,
+   "overall": 0.475469
+  },
+  {
+   "week": "2026-08-03",
+   "open": 0.179124,
+   "closed": 0.670099,
+   "overall": 0.379565
+  },
+  {
+   "week": "2026-08-10",
+   "open": 0.174861,
+   "closed": 0.630352,
+   "overall": 0.354257
+  },
+  {
+   "week": "2026-08-17",
+   "open": 0.162139,
+   "closed": 0.668637,
+   "overall": 0.349706
+  },
+  {
+   "week": "2026-08-24",
+   "open": 0.143428,
+   "closed": 0.572795,
+   "overall": 0.294289
+  },
+  {
+   "week": "2026-08-31",
+   "open": 0.13683,
+   "closed": 0.550484,
+   "overall": 0.285257
+  },
+  {
+   "week": "2026-09-07",
+   "open": 0.14087,
+   "closed": 0.481906,
+   "overall": 0.279326
+  },
+  {
+   "week": "2026-09-14",
+   "open": 0.120809,
+   "closed": 0.759062,
+   "overall": 0.304116
+  },
+  {
+   "week": "2026-09-21",
+   "open": 0.101836,
+   "closed": 0.676158,
+   "overall": 0.257374
+  },
+  {
+   "week": "2026-09-28",
+   "open": 0.102271,
+   "closed": 0.624669,
+   "overall": 0.265319
+  },
+  {
+   "week": "2026-10-05",
+   "open": 0.093337,
+   "closed": 0.570327,
+   "overall": 0.234626
+  },
+  {
+   "week": "2026-10-12",
+   "open": 0.098444,
+   "closed": 0.539923,
+   "overall": 0.233087
+  },
+  {
+   "week": "2026-10-19",
+   "open": 0.080789,
+   "closed": 0.494005,
+   "overall": 0.201706
+  },
+  {
+   "week": "2026-10-26",
+   "open": 0.071968,
+   "closed": 0.438941,
+   "overall": 0.175186
+  },
+  {
+   "week": "2026-11-02",
+   "open": 0.075544,
+   "closed": 0.46207,
+   "overall": 0.166152
+  },
+  {
+   "week": "2026-11-09",
+   "open": 0.067759,
+   "closed": 0.484971,
+   "overall": 0.17006
+  },
+  {
+   "week": "2026-11-16",
+   "open": 0.061559,
+   "closed": 0.46542,
+   "overall": 0.150637
+  },
+  {
+   "week": "2026-11-23",
+   "open": 0.056867,
+   "closed": 0.500029,
+   "overall": 0.142665
+  }
+ ]
+}
