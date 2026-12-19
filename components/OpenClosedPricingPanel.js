@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine,
+  ComposedChart, Bar,
 } from 'recharts';
 
 // OpenRouter "Open vs Closed Pricing" tab.
@@ -155,12 +156,56 @@ function OcpTooltip({ active, payload, label, hidden, series, indexed, indexRef 
   );
 }
 
+// Lower chart: closed minus open ($ per 1M tokens, bars, left axis) and closed / open
+// (multiple, lines, right axis), for the report and the selected calculated stage.
+// Always computed from the absolute dollar values in `rows`, never from indexed values.
+const SPREAD_SERIES = (stage) => [
+  { key: 'spread_report', name: 'Closed − open, $ / 1M (report)', color: '#60a5fa', kind: 'bar' },
+  { key: 'spread_calc', name: `Closed − open, $ / 1M (${STAGE_LABEL[stage]})`, color: '#60a5fa', kind: 'bar', light: true },
+  { key: 'mult_report', name: 'Closed / open, multiple (report)', color: '#fb923c', kind: 'line', dashed: false },
+  { key: 'mult_calc', name: `Closed / open, multiple (${STAGE_LABEL[stage]})`, color: '#e879f9', kind: 'line', dashed: true },
+];
+
+const spreadOf = (closed, open) => (closed == null || open == null ? null : closed - open);
+const multOf = (closed, open) => (closed == null || open == null || !(open > 0) || !Number.isFinite(closed / open) ? null : closed / open);
+const fmtSpread = (v) => (v == null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}$${Math.abs(v).toFixed(3)} / 1M`);
+const fmtMult = (v) => (v == null ? '—' : `${Number(v).toFixed(1)}×`);
+
+export function ocpSpreadRows(rows, stage) {
+  return (rows || []).map(r => ({
+    week: r.week,
+    days: r.days,
+    spread_report: spreadOf(r.closed, r.open),
+    spread_calc: spreadOf(r[`${stage}_closed`], r[`${stage}_open`]),
+    mult_report: multOf(r.closed, r.open),
+    mult_calc: multOf(r[`${stage}_closed`], r[`${stage}_open`]),
+  }));
+}
+
+function SpreadTooltip({ active, payload, label, hidden, series }) {
+  if (!active || !payload || !payload.length) return null;
+  const row = payload[0]?.payload || {};
+  return (
+    <div style={{ background: '#0f172a', border: '1px solid #475569', color: '#e2e8f0', padding: '6px 10px', fontSize: 12 }}>
+      <div style={{ marginBottom: 3 }}>
+        Week of {label}{row.days != null && row.days < 7 ? ` (${row.days} of 7 days, partial week)` : ''}
+      </div>
+      {series.filter(s => !hidden[s.key] && row[s.key] != null).map(s => (
+        <div key={s.key} style={{ color: s.light ? '#bfdbfe' : s.color }}>
+          {s.kind === 'bar' ? '▮ ' : s.dashed ? '┄ ' : '— '}{s.name}: {s.kind === 'bar' ? fmtSpread(row[s.key]) : fmtMult(row[s.key])}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function OpenClosedPricingPanel({ data, lookback, onLookbackChange }) {
   const [hidden, setHidden] = useState({});
   const [logScale, setLogScale] = useState(false);
   const [view, setView] = useState('absolute'); // 'absolute' | 'indexed'
   const [stage, setStage] = useState('cal');     // dashed series stage: cal | adj | calc
   const [showRaw, setShowRaw] = useState(false);
+  const [spreadHidden, setSpreadHidden] = useState({});
 
   const merged = useMemo(() => ocpMergeWeeks(data), [data]);
   const calc = data?.calculated || null;
@@ -178,6 +223,11 @@ export default function OpenClosedPricingPanel({ data, lookback, onLookbackChang
   const indexed = view === 'indexed';
   const baseRow = merged.find(w => w.week === INDEX_BASE_WEEK);
   const indexRef = baseRow?.open ?? null;
+  // Lower chart uses the absolute rows and the selected calculated stage only; it does not
+  // depend on the upper chart's Absolute / Indexed view.
+  const spreadSeries = useMemo(() => SPREAD_SERIES(effectiveStage), [effectiveStage]);
+  const spreadRows = useMemo(() => ocpSpreadRows(rows, effectiveStage), [rows, effectiveStage]);
+
   const chartRows = useMemo(() => {
     if (!indexed || !indexRef) return rows;
     return rows.map(r => {
@@ -305,6 +355,67 @@ export default function OpenClosedPricingPanel({ data, lookback, onLookbackChang
             ))}
           </LineChart>
         </ResponsiveContainer>
+      )}
+
+      {spreadRows.length > 0 && (
+        <div data-testid="ocp-spread" style={{ marginTop: 28 }}>
+          <h3 style={{ margin: '0 0 4px 0' }}>
+            Closed-weight vs open-weight price gap: dollar difference (bars) and multiple (lines), weekly
+          </h3>
+          <p style={{ fontSize: 13, color: '#fbbf24', margin: '0 0 8px 0' }}>
+            Bars (left axis): closed-weight minus open-weight price per 1M tokens; positive means closed is more expensive.
+            {' '}Lines (right axis): closed-weight price / open-weight price, as a multiple.
+            {' '}Report = solid bars and solid line; calculated ({STAGE_LABEL[effectiveStage]}) = lighter bars and dashed line.
+            {' '}Always shown in absolute dollars and multiples, regardless of the Absolute / Indexed toggle above.
+          </p>
+          <ResponsiveContainer width="100%" height={440}>
+            <ComposedChart data={spreadRows} margin={{ top: 10, right: 20, left: 10, bottom: 60 }}>
+              <defs>
+                <pattern id="ocpSpreadCalcPattern" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)">
+                  <rect width="6" height="6" fill="#60a5fa" fillOpacity="0.25" />
+                  <line x1="0" y1="0" x2="0" y2="6" stroke="#93c5fd" strokeWidth="2.5" />
+                </pattern>
+              </defs>
+              <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
+              <XAxis dataKey="week" minTickGap={30} angle={-35} textAnchor="end" height={60} tick={axisTick} stroke="#94a3b8" />
+              <YAxis yAxisId="usd" tickFormatter={(v) => `${v < 0 ? '−' : ''}$${Math.abs(Number(v)).toFixed(2)}`} tick={axisTick} stroke="#94a3b8" width={70}
+                label={{ value: 'Closed − open (USD per 1M tokens)', angle: -90, position: 'insideLeft', fill: '#cbd5e1', style: { textAnchor: 'middle' } }} />
+              <YAxis yAxisId="mult" orientation="right" tickFormatter={(v) => `${Number(v).toFixed(1)}×`} tick={axisTick} stroke="#94a3b8" width={64}
+                domain={[0, 'auto']}
+                label={{ value: 'Closed / open (×)', angle: 90, position: 'insideRight', fill: '#cbd5e1', style: { textAnchor: 'middle' } }} />
+              <ReferenceLine yAxisId="usd" y={0} stroke="#94a3b8" strokeWidth={1} />
+              {repLast && spreadRows.some(w => w.week === repLast.week) && (
+                <ReferenceLine yAxisId="usd" x={repLast.week} stroke="#94a3b8" strokeDasharray="2 4"
+                  label={{ value: 'report ends', position: 'insideTopRight', fill: '#94a3b8', fontSize: 11 }} />
+              )}
+              <Tooltip content={<SpreadTooltip hidden={spreadHidden} series={spreadSeries} />} />
+              <Legend
+                onClick={(e) => { const k = e?.dataKey; if (k != null) setSpreadHidden(h => ({ ...h, [k]: !h[k] })); }}
+                formatter={(value, entry) => {
+                  const k = entry?.dataKey;
+                  return spreadHidden[k] ? <span style={{ color: '#aaa', opacity: 0.55 }}>{value}</span> : <span style={{ color: '#cbd5e1' }}>{value}</span>;
+                }}
+                wrapperStyle={{ cursor: 'pointer' }}
+              />
+              {spreadSeries.filter(s => s.kind === 'bar').map(s => (
+                <Bar key={s.key} yAxisId="usd" dataKey={s.key} name={s.name}
+                  fill={s.light ? 'url(#ocpSpreadCalcPattern)' : s.color} fillOpacity={s.light ? 1 : 0.85}
+                  stroke={s.light ? '#93c5fd' : undefined} strokeWidth={s.light ? 1 : 0}
+                  isAnimationActive={false} hide={!!spreadHidden[s.key]} />
+              ))}
+              {spreadSeries.filter(s => s.kind === 'line').map(s => (
+                <Line key={s.key} yAxisId="mult" type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={2.5}
+                  strokeDasharray={s.dashed ? '7 5' : undefined}
+                  dot={false} activeDot={{ r: 3 }} label={false}
+                  connectNulls={false} isAnimationActive={false} hide={!!spreadHidden[s.key]} />
+              ))}
+            </ComposedChart>
+          </ResponsiveContainer>
+          <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 6, lineHeight: 1.5 }}>
+            Each bar or line uses the same week&apos;s closed-weight and open-weight prices from the chart above, for the report series and for the calculated series selected in &quot;Calculated series&quot;.
+            {' '}Weeks where either price is missing, or the open-weight price is zero, are left blank. Follows the Lookback selector. Click a legend item to hide or show that series.
+          </p>
+        </div>
       )}
 
       {calc && (
