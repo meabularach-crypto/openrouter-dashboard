@@ -160,9 +160,9 @@ function OcpTooltip({ active, payload, label, hidden, series, indexed, indexRef 
 // (multiple, lines, right axis), for the report and the selected calculated stage.
 // Always computed from the absolute dollar values in `rows`, never from indexed values.
 const SPREAD_SERIES = (stage) => [
-  { key: 'spread_report', name: 'Closed − open, $ / 1M (report)', color: '#60a5fa', kind: 'bar' },
-  { key: 'spread_calc', name: `Closed − open, $ / 1M (${STAGE_LABEL[stage]})`, color: '#60a5fa', kind: 'bar', light: true },
-  { key: 'mult_report', name: 'Closed / open, multiple (report)', color: '#fb923c', kind: 'line', dashed: false },
+  { key: 'spread_report', name: 'Closed − open, $ / 1M (report)', color: '#38bdf8', kind: 'bar' },
+  { key: 'spread_calc', name: `Closed − open, $ / 1M (${STAGE_LABEL[stage]})`, color: '#f59e0b', kind: 'bar' },
+  { key: 'mult_report', name: 'Closed / open, multiple (report)', color: '#fb7185', kind: 'line', dashed: false },
   { key: 'mult_calc', name: `Closed / open, multiple (${STAGE_LABEL[stage]})`, color: '#e879f9', kind: 'line', dashed: true },
 ];
 
@@ -191,7 +191,7 @@ function SpreadTooltip({ active, payload, label, hidden, series }) {
         Week of {label}{row.days != null && row.days < 7 ? ` (${row.days} of 7 days, partial week)` : ''}
       </div>
       {series.filter(s => !hidden[s.key] && row[s.key] != null).map(s => (
-        <div key={s.key} style={{ color: s.light ? '#bfdbfe' : s.color }}>
+        <div key={s.key} style={{ color: s.color }}>
           {s.kind === 'bar' ? '▮ ' : s.dashed ? '┄ ' : '— '}{s.name}: {s.kind === 'bar' ? fmtSpread(row[s.key]) : fmtMult(row[s.key])}
         </div>
       ))}
@@ -365,17 +365,11 @@ export default function OpenClosedPricingPanel({ data, lookback, onLookbackChang
           <p style={{ fontSize: 13, color: '#fbbf24', margin: '0 0 8px 0' }}>
             Bars (left axis): closed-weight minus open-weight price per 1M tokens; positive means closed is more expensive.
             {' '}Lines (right axis): closed-weight price / open-weight price, as a multiple.
-            {' '}Report = solid bars and solid line; calculated ({STAGE_LABEL[effectiveStage]}) = lighter bars and dashed line.
+            {' '}Report = sky-blue bars and solid line; calculated ({STAGE_LABEL[effectiveStage]}) = amber bars and dashed line.
             {' '}Always shown in absolute dollars and multiples, regardless of the Absolute / Indexed toggle above.
           </p>
           <ResponsiveContainer width="100%" height={440}>
             <ComposedChart data={spreadRows} margin={{ top: 10, right: 20, left: 10, bottom: 60 }}>
-              <defs>
-                <pattern id="ocpSpreadCalcPattern" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)">
-                  <rect width="6" height="6" fill="#60a5fa" fillOpacity="0.25" />
-                  <line x1="0" y1="0" x2="0" y2="6" stroke="#93c5fd" strokeWidth="2.5" />
-                </pattern>
-              </defs>
               <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
               <XAxis dataKey="week" minTickGap={30} angle={-35} textAnchor="end" height={60} tick={axisTick} stroke="#94a3b8" />
               <YAxis yAxisId="usd" tickFormatter={(v) => `${v < 0 ? '−' : ''}$${Math.abs(Number(v)).toFixed(2)}`} tick={axisTick} stroke="#94a3b8" width={70}
@@ -399,12 +393,11 @@ export default function OpenClosedPricingPanel({ data, lookback, onLookbackChang
               />
               {spreadSeries.filter(s => s.kind === 'bar').map(s => (
                 <Bar key={s.key} yAxisId="usd" dataKey={s.key} name={s.name}
-                  fill={s.light ? 'url(#ocpSpreadCalcPattern)' : s.color} fillOpacity={s.light ? 1 : 0.85}
-                  stroke={s.light ? '#93c5fd' : undefined} strokeWidth={s.light ? 1 : 0}
+                  fill={s.color} fillOpacity={0.85}
                   isAnimationActive={false} hide={!!spreadHidden[s.key]} />
               ))}
               {spreadSeries.filter(s => s.kind === 'line').map(s => (
-                <Line key={s.key} yAxisId="mult" type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={2.5}
+                <Line key={s.key} yAxisId="mult" type="monotone" dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={4}
                   strokeDasharray={s.dashed ? '7 5' : undefined}
                   dot={false} activeDot={{ r: 3 }} label={false}
                   connectNulls={false} isAnimationActive={false} hide={!!spreadHidden[s.key]} />
