@@ -369,7 +369,7 @@ export default function OpenClosedPricingPanel({ data, lookback, onLookbackChang
             {' '}Always shown in absolute dollars and multiples, regardless of the Absolute / Indexed toggle above.
           </p>
           <ResponsiveContainer width="100%" height={440}>
-            <ComposedChart data={spreadRows} margin={{ top: 10, right: 20, left: 10, bottom: 60 }}>
+            <ComposedChart data={spreadRows} barGap={0} barCategoryGap="4%" margin={{ top: 10, right: 20, left: 10, bottom: 60 }}>
               <CartesianGrid stroke="#334155" strokeDasharray="3 3" />
               <XAxis dataKey="week" minTickGap={30} angle={-35} textAnchor="end" height={60} tick={axisTick} stroke="#94a3b8" />
               <YAxis yAxisId="usd" tickFormatter={(v) => `${v < 0 ? '−' : ''}$${Math.abs(Number(v)).toFixed(2)}`} tick={axisTick} stroke="#94a3b8" width={70}
