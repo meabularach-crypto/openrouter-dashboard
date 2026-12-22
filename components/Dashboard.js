@@ -825,6 +825,13 @@ function linearTrend(points) {
   ];
 }
 
+// Consolidated Spend providers, in stack order.
+const CONSOL_PROVIDERS = [
+  { key: 'anthropic', label: 'Anthropic' },
+  { key: 'openai', label: 'OpenAI' },
+  { key: 'google', label: 'Google' },
+];
+
 function toPercent(data, keys) {
   if (!Array.isArray(data) || !Array.isArray(keys) || !keys.length) return data || [];
   return data.map(row => {
@@ -865,6 +872,8 @@ export default function Dashboard() {
   const [showPrice, setShowPrice] = useState(false);
   const [data, setData] = useState([]);
   const [consolidatedData, setConsolidatedData] = useState([]);
+  // Consolidated Spend provider multi-select (Anthropic, OpenAI, Google). All three by default.
+  const [consolProviders, setConsolProviders] = useState({ anthropic: true, openai: true, google: true });
   const [modelDaily, setModelDaily] = useState([]);
   const [modelKeys, setModelKeys] = useState([]);
   const [modelLabels, setModelLabels] = useState({});
@@ -929,8 +938,8 @@ export default function Dashboard() {
     tokens: true, trailing7: true, trailing28: true,
     avg_input: true, avg_output: true,
     spend: true, trailing28_spend: true, arr: true,
-    anthropic: true, openai: true, trailing28_total: true,
-    trailing28_anthropic: true, trailing28_openai: true,
+    anthropic: true, openai: true, google: true, trailing28_total: true,
+    trailing28_anthropic: true, trailing28_openai: true, trailing28_google: true,
   });
 
   // `=== false` so a key that was never initialized hides on the first click.
@@ -1271,21 +1280,23 @@ export default function Dashboard() {
           });
           setCorrRevenue(rev.series || []);
         } else if (tab === 'consolidated') {
-          const [anthVol, anthPrice, oaiVol, oaiPrice] = await Promise.all([
+          const [anthVol, anthPrice, oaiVol, oaiPrice, gooSpend] = await Promise.all([
             fetch(`/api/data?provider=anthropic&days=${days}`).then(r => r.json()),
             fetch(`/api/prices?provider=anthropic&days=${days}`).then(r => r.json()),
             fetch(`/api/data?provider=openai&days=${days}`).then(r => r.json()),
             fetch(`/api/prices?provider=openai&days=${days}`).then(r => r.json()),
+            fetch(`/api/consolidated-google?days=${days}`).then(r => r.json()),
           ]);
           if (cancelled) return;
-          if (anthVol.error || anthPrice.error || oaiVol.error || oaiPrice.error) {
-            const errs = [anthVol.error, anthPrice.error, oaiVol.error, oaiPrice.error].filter(Boolean);
+          if (anthVol.error || anthPrice.error || oaiVol.error || oaiPrice.error || gooSpend.error) {
+            const errs = [anthVol.error, anthPrice.error, oaiVol.error, oaiPrice.error, gooSpend.error].filter(Boolean);
             throw new Error('Failed to load datasets: ' + errs.join('; '));
           }
+          const gooMap = Object.fromEntries((gooSpend.daily || []).map(d => [d.date, d]));
 
           const anthPriceMap = Object.fromEntries((anthPrice.daily || []).map(p => [p.date, p]));
           const oaiPriceMap = Object.fromEntries((oaiPrice.daily || []).map(p => [p.date, p]));
-          const dateSet = new Set([...(anthVol.daily || []).map(d => d.date), ...(oaiVol.daily || []).map(d => d.date)]);
+          const dateSet = new Set([...(anthVol.daily || []).map(d => d.date), ...(oaiVol.daily || []).map(d => d.date), ...(gooSpend.daily || []).filter(d => d.tokens > 0).map(d => d.date)]);
           const allDates = Array.from(dateSet).sort();
 
           const merged = allDates.map(date => {
@@ -1297,7 +1308,8 @@ export default function Dashboard() {
             const oBlend = oP ? oP.avg_input * 0.75 + oP.avg_output * 0.25 : null;
             const aSpend = (aBlend != null && anth.tokens) ? (anth.tokens / 1e6) * aBlend : 0;
             const oSpend = (oBlend != null && oai.tokens) ? (oai.tokens / 1e6) * oBlend : 0;
-            return { date, anthropic: aSpend, openai: oSpend, total: aSpend + oSpend };
+            const gSpend = gooMap[date] ? (Number(gooMap[date].spend) || 0) : 0;
+            return { date, anthropic: aSpend, openai: oSpend, google: gSpend, total: aSpend + oSpend + gSpend };
           });
 
           const calcTrailing = (key) => {
@@ -1315,10 +1327,12 @@ export default function Dashboard() {
           const t28Total = calcTrailing('total');
           const t28Anth = calcTrailing('anthropic');
           const t28Oai = calcTrailing('openai');
+          const t28Goo = calcTrailing('google');
           merged.forEach((d, i) => {
             d.trailing28_total = t28Total[i];
             d.trailing28_anthropic = t28Anth[i];
             d.trailing28_openai = t28Oai[i];
+            d.trailing28_google = t28Goo[i];
           });
 
           setConsolidatedData(merged);
@@ -1495,9 +1509,11 @@ export default function Dashboard() {
   const consolidatedLegendPayload = [
     { value: 'Anthropic', dataKey: 'anthropic', color: '#e74c3c', type: 'rect' },
     { value: 'OpenAI', dataKey: 'openai', color: '#3498db', type: 'rect' },
+    { value: 'Google', dataKey: 'google', color: '#a78bfa', type: 'rect' },
     { value: '28-day trailing total', dataKey: 'trailing28_total', color: '#f39c12', type: 'line' },
     { value: '28-day Anthropic', dataKey: 'trailing28_anthropic', color: '#c0392b', type: 'line' },
     { value: '28-day OpenAI', dataKey: 'trailing28_openai', color: '#2980b9', type: 'line' },
+    { value: '28-day Google', dataKey: 'trailing28_google', color: '#7c3aed', type: 'line' },
   ];
 
   const legendFormatter = (value, entry) => {
@@ -1697,6 +1713,30 @@ export default function Dashboard() {
             <input type="checkbox" checked={showPercent} onChange={e => setShowPercent(e.target.checked)} />
             Show as % share
           </label>
+          {tab === 'consolidated' && (
+            <div data-testid="consol-providers" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span>Providers:</span>
+              <div style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden' }}>
+                {CONSOL_PROVIDERS.map(p => {
+                  const on = !!consolProviders[p.key];
+                  return (
+                    <button
+                      key={p.key}
+                      type="button"
+                      aria-pressed={on}
+                      data-testid={`consol-provider-${p.key}`}
+                      onClick={() => setConsolProviders(prev => {
+                        const next = { ...prev, [p.key]: !prev[p.key] };
+                        // Keep at least one provider selected.
+                        return CONSOL_PROVIDERS.some(q => next[q.key]) ? next : prev;
+                      })}
+                      style={{ padding: '6px 12px', border: 'none', cursor: 'pointer', background: on ? '#111' : '#fff', color: on ? '#fff' : '#111' }}
+                    >{on ? '✓ ' : ''}{p.label}</button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2661,20 +2701,44 @@ export default function Dashboard() {
         })()
       ) : tab === 'consolidated' ? (
         consolidatedData.length === 0 ? <div style={{ padding: 20 }}>No consolidated data</div> :
+        (() => {
+          const sel = CONSOL_PROVIDERS.filter(p => consolProviders[p.key]).map(p => p.key);
+          // Shares are normalized over the selected providers only. Dollar values stay the
+          // actual estimated spend of each selected provider.
+          const rows = consolidatedData.map(d => ({
+            ...d,
+            trailing28_total: sel.reduce((sum, k) => sum + (d[`trailing28_${k}`] || 0), 0) || (d.trailing28_total == null ? null : 0),
+          })).map(d => (d.trailing28_anthropic == null && d.trailing28_openai == null ? { ...d, trailing28_total: null } : d));
+          const chartData = showPercent ? toPercent(rows, sel) : rows;
+          const legendPayload = consolidatedLegendPayload.filter(l => {
+            if (sel.includes(l.dataKey)) return true;
+            if (l.dataKey === 'trailing28_total') return true;
+            return sel.some(k => l.dataKey === `trailing28_${k}`);
+          });
+          return (
         <ResponsiveContainer width="100%" height={440}>
-          <ComposedChart data={showPercent ? toPercent(consolidatedData, ['anthropic', 'openai']) : consolidatedData} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
+          <ComposedChart data={chartData} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="date" minTickGap={40} />
-            <YAxis tickFormatter={v => showPercent ? (Number(v) || 0).toFixed(0) + '%' : '$' + (v / 1e6).toFixed(1) + 'M'} domain={showPercent ? [0, 100] : ['auto', 'auto']} />
-            <Tooltip formatter={(value) => value != null ? (showPercent ? value.toFixed(1) + '%' : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 0 })}`) : '—'} />
-            <Legend onClick={legendClick} formatter={legendFormatter} payload={consolidatedLegendPayload} />
-            {visible.anthropic && <Bar dataKey="anthropic" name="Anthropic" stackId="a" fill="#e74c3c" />}
-            {visible.openai && <Bar dataKey="openai" name="OpenAI" stackId="a" fill="#3498db" />}
+            <YAxis tickFormatter={v => showPercent ? (Number(v) || 0).toFixed(0) + '%' : '$' + (v / 1e6).toFixed(1) + 'M'} domain={showPercent ? [0, 100] : ['auto', 'auto']} allowDataOverflow={showPercent} />
+            <Tooltip formatter={(value, name) => {
+              if (value == null) return '—';
+              // In % view the 28-day trailing lines are dollar amounts, so format them as dollars.
+              if (showPercent && String(name || '').startsWith('28-day')) return `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+              return showPercent ? value.toFixed(1) + '%' : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+            }} />
+            <Legend onClick={legendClick} formatter={legendFormatter} payload={legendPayload} />
+            {sel.includes('anthropic') && visible.anthropic && <Bar dataKey="anthropic" name="Anthropic" stackId="a" fill="#e74c3c" />}
+            {sel.includes('openai') && visible.openai && <Bar dataKey="openai" name="OpenAI" stackId="a" fill="#3498db" />}
+            {sel.includes('google') && visible.google && <Bar dataKey="google" name="Google" stackId="a" fill="#a78bfa" />}
             {visible.trailing28_total && <Line type="monotone" dataKey="trailing28_total" name="28-day trailing total" stroke="#f39c12" dot={false} strokeWidth={LINE_STROKE_WIDTH} />}
-            {visible.trailing28_anthropic && <Line type="monotone" dataKey="trailing28_anthropic" name="28-day Anthropic" stroke="#c0392b" dot={false} strokeDasharray="4 2" strokeWidth={LINE_STROKE_WIDTH} />}
-            {visible.trailing28_openai && <Line type="monotone" dataKey="trailing28_openai" name="28-day OpenAI" stroke="#2980b9" dot={false} strokeDasharray="4 2" strokeWidth={LINE_STROKE_WIDTH} />}
+            {sel.includes('anthropic') && visible.trailing28_anthropic && <Line type="monotone" dataKey="trailing28_anthropic" name="28-day Anthropic" stroke="#c0392b" dot={false} strokeDasharray="4 2" strokeWidth={LINE_STROKE_WIDTH} />}
+            {sel.includes('openai') && visible.trailing28_openai && <Line type="monotone" dataKey="trailing28_openai" name="28-day OpenAI" stroke="#2980b9" dot={false} strokeDasharray="4 2" strokeWidth={LINE_STROKE_WIDTH} />}
+            {sel.includes('google') && visible.trailing28_google && <Line type="monotone" dataKey="trailing28_google" name="28-day Google" stroke="#7c3aed" dot={false} strokeDasharray="4 2" strokeWidth={LINE_STROKE_WIDTH} />}
           </ComposedChart>
         </ResponsiveContainer>
+          );
+        })()
       ) : (
         <ResponsiveContainer width="100%" height={440}>
           <ComposedChart data={data} margin={{ top: 10, right: 60, left: 10, bottom: 10 }}>
@@ -2713,6 +2777,9 @@ export default function Dashboard() {
       {(tab === 'spend' || tab === 'consolidated') && (
         <p style={{ fontSize: 13, color: '#92400e', background: '#fef3c7', border: '1px solid #f59e0b', borderRadius: 6, padding: '8px 10px', marginTop: 8 }}>
           <b>Methodology note: Ramp blended prices.</b> This tab estimates spend as OpenRouter tokens x Ramp&apos;s blended token price (Ramp AI Index price per million tokens, blended 75% input / 25% output), not OpenRouter list prices. It mixes OpenRouter volumes with Ramp-derived pricing, so it is not comparable with the OpenRouter-only Provider Spend tab, which is a list-price ceiling estimate.
+          {tab === 'consolidated' && (
+            <> <b>Google:</b> Ramp publishes no Google blended price, so Google spend is OpenRouter tokens on Google models (google/* slugs: Gemini, Gemma, etc.) x OpenRouter list prices (median endpoint price, 75% input / 25% output). Retired Google models with no current list price are priced at that day&apos;s average list price of the priced Google models. List prices are current prices applied to every day and ignore cache and batch discounts, so Google is a list-price ceiling and is not directly comparable with the Ramp-priced Anthropic and OpenAI estimates. Use the Providers buttons to choose which providers are shown; with &quot;Show as % share&quot;, shares are normalized to 100% of the selected providers.</>
+          )}
         </p>
       )}
 
