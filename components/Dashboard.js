@@ -1280,36 +1280,16 @@ export default function Dashboard() {
           });
           setCorrRevenue(rev.series || []);
         } else if (tab === 'consolidated') {
-          const [anthVol, anthPrice, oaiVol, oaiPrice, gooSpend] = await Promise.all([
-            fetch(`/api/data?provider=anthropic&days=${days}`).then(r => r.json()),
-            fetch(`/api/prices?provider=anthropic&days=${days}`).then(r => r.json()),
-            fetch(`/api/data?provider=openai&days=${days}`).then(r => r.json()),
-            fetch(`/api/prices?provider=openai&days=${days}`).then(r => r.json()),
-            fetch(`/api/consolidated-google?days=${days}`).then(r => r.json()),
-          ]);
+          // All three providers priced with OpenRouter list prices (same method as Provider Spend).
+          const cs = await fetch(`/api/consolidated-spend?days=${days}`).then(r => r.json());
           if (cancelled) return;
-          if (anthVol.error || anthPrice.error || oaiVol.error || oaiPrice.error || gooSpend.error) {
-            const errs = [anthVol.error, anthPrice.error, oaiVol.error, oaiPrice.error, gooSpend.error].filter(Boolean);
-            throw new Error('Failed to load datasets: ' + errs.join('; '));
-          }
-          const gooMap = Object.fromEntries((gooSpend.daily || []).map(d => [d.date, d]));
+          if (cs.error) throw new Error('Failed to load datasets: ' + cs.error);
 
-          const anthPriceMap = Object.fromEntries((anthPrice.daily || []).map(p => [p.date, p]));
-          const oaiPriceMap = Object.fromEntries((oaiPrice.daily || []).map(p => [p.date, p]));
-          const dateSet = new Set([...(anthVol.daily || []).map(d => d.date), ...(oaiVol.daily || []).map(d => d.date), ...(gooSpend.daily || []).filter(d => d.tokens > 0).map(d => d.date)]);
-          const allDates = Array.from(dateSet).sort();
-
-          const merged = allDates.map(date => {
-            const anth = (anthVol.daily || []).find(d => d.date === date) || {};
-            const oai = (oaiVol.daily || []).find(d => d.date === date) || {};
-            const aP = anthPriceMap[date];
-            const oP = oaiPriceMap[date];
-            const aBlend = aP ? aP.avg_input * 0.75 + aP.avg_output * 0.25 : null;
-            const oBlend = oP ? oP.avg_input * 0.75 + oP.avg_output * 0.25 : null;
-            const aSpend = (aBlend != null && anth.tokens) ? (anth.tokens / 1e6) * aBlend : 0;
-            const oSpend = (oBlend != null && oai.tokens) ? (oai.tokens / 1e6) * oBlend : 0;
-            const gSpend = gooMap[date] ? (Number(gooMap[date].spend) || 0) : 0;
-            return { date, anthropic: aSpend, openai: oSpend, google: gSpend, total: aSpend + oSpend + gSpend };
+          const merged = (cs.daily || []).map(d => {
+            const aSpend = Number(d.anthropic) || 0;
+            const oSpend = Number(d.openai) || 0;
+            const gSpend = Number(d.google) || 0;
+            return { date: d.date, anthropic: aSpend, openai: oSpend, google: gSpend, total: aSpend + oSpend + gSpend };
           });
 
           const calcTrailing = (key) => {
@@ -1319,7 +1299,8 @@ export default function Dashboard() {
             for (let i = 0; i < vals.length; i++) {
               sum += vals[i]; q.push(vals[i]);
               if (q.length > 28) sum -= q.shift();
-              t28.push(q.length === 28 ? sum / 28 : null);
+              // Drop floating-point residue (e.g. -1e-14) so the dollar axis does not extend below $0.
+              t28.push(q.length === 28 ? (Math.abs(sum) < 1e-6 ? 0 : sum / 28) : null);
             }
             return t28;
           };
@@ -2774,12 +2755,15 @@ export default function Dashboard() {
         </ResponsiveContainer>
       )}
 
-      {(tab === 'spend' || tab === 'consolidated') && (
+      {tab === 'spend' && (
         <p style={{ fontSize: 13, color: '#92400e', background: '#fef3c7', border: '1px solid #f59e0b', borderRadius: 6, padding: '8px 10px', marginTop: 8 }}>
           <b>Methodology note: Ramp blended prices.</b> This tab estimates spend as OpenRouter tokens x Ramp&apos;s blended token price (Ramp AI Index price per million tokens, blended 75% input / 25% output), not OpenRouter list prices. It mixes OpenRouter volumes with Ramp-derived pricing, so it is not comparable with the OpenRouter-only Provider Spend tab, which is a list-price ceiling estimate.
-          {tab === 'consolidated' && (
-            <> <b>Google:</b> Ramp publishes no Google blended price, so Google spend is OpenRouter tokens on Google models (google/* slugs: Gemini, Gemma, etc.) x OpenRouter list prices (median endpoint price, 75% input / 25% output). Retired Google models with no current list price are priced at that day&apos;s average list price of the priced Google models. List prices are current prices applied to every day and ignore cache and batch discounts, so Google is a list-price ceiling and is not directly comparable with the Ramp-priced Anthropic and OpenAI estimates. Use the Providers buttons to choose which providers are shown; with &quot;Show as % share&quot;, shares are normalized to 100% of the selected providers.</>
-          )}
+        </p>
+      )}
+
+      {tab === 'consolidated' && (
+        <p style={{ fontSize: 13, color: '#92400e', background: '#fef3c7', border: '1px solid #f59e0b', borderRadius: 6, padding: '8px 10px', marginTop: 8 }}>
+          <b>Methodology note: OpenRouter list prices.</b> This tab estimates daily spend for Anthropic, OpenAI and Google as OpenRouter tokens per model (rankings-daily) x that model&apos;s current OpenRouter list price, blended 75% input / 25% output (median price across the model&apos;s endpoints, Models API price as fallback). This is the same list-price method as the Provider Spend tab, a list-price ceiling estimate, and no Ramp prices are used. Today&apos;s list prices are applied to every day. Models with no current list price, mostly retired models, are left out of the dollar series, as on Provider Spend; this mainly affects Anthropic and Google before late 2025, so early shares are less reliable. Use the Providers buttons to choose which providers are shown; with &quot;Show as % share&quot;, shares are normalized to 100% of the selected providers.
         </p>
       )}
 
