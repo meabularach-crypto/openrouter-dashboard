@@ -1,3 +1,4 @@
+import { loadRankingsDaily, rankingsMeta } from '../../../lib/rankingsDaily';
 import { NextResponse } from 'next/server';
 import { RANKINGS, loadModelsIndex, priceModels } from '../../../lib/openrouterListPrice';
 
@@ -45,20 +46,10 @@ export async function GET(req) {
   }
 
   try {
-    const allRows = [];
-    for (const win of windows) {
-      const res = await fetch(`${RANKINGS}?start_date=${win.start}&end_date=${win.end}`, {
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        next: { revalidate: 3600 },
-      });
-      if (!res.ok) {
-        const text = await res.text();
-        console.warn(`OpenRouter rankings-daily ${res.status} for ${win.start}-${win.end}: ${text.slice(0, 200)}`);
-        continue;
-      }
-      const raw = await res.json();
-      allRows.push(...(Array.isArray(raw) ? raw : raw.data || raw.rows || []));
-    }
+    const loaded = await loadRankingsDaily({
+      key, start: windows[0].start, end: endStr, exactWindows: windows,
+    });
+    const allRows = loaded.rows;
 
     const tokensByModelDate = {};
     const modelTotals = {};
@@ -122,6 +113,7 @@ export async function GET(req) {
     }
 
     return NextResponse.json({
+      ...rankingsMeta(loaded),
       daily,
       meta: {
         start: windows[0].start,

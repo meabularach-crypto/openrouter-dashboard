@@ -1,3 +1,4 @@
+import { loadRankingsDaily } from '../../../lib/rankingsDaily';
 import { NextResponse } from 'next/server';
 import snapshot from '../../../data/openrouter-state-of-ai/blended-price-open-closed.json';
 import mixSnapshot from '../../../data/openrouter-state-of-ai/token-mix-weekly.json';
@@ -118,17 +119,9 @@ async function calculate(key) {
     if (`${y}-07-01` > endStr) break;
   }
 
-  const allRows = [];
+  const loaded = await loadRankingsDaily({ key, start: START, end: endStr, exactWindows: windows });
+  const allRows = loaded.rows;
   const failed = [];
-  for (const win of windows) {
-    const res = await fetch(`${RANKINGS}?start_date=${win.start}&end_date=${win.end}`, {
-      headers: { Authorization: `Bearer ${key}` },
-      next: { revalidate: 3600 },
-    });
-    if (!res.ok) { failed.push({ ...win, status: res.status }); continue; }
-    const json = await res.json();
-    allRows.push(...(Array.isArray(json) ? json : json.data || []));
-  }
   if (!allRows.length) throw new Error('rankings-daily returned no rows');
 
   const tokensByModelDate = {};

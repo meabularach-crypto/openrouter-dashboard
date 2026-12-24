@@ -1,3 +1,4 @@
+import { loadRankingsDaily, rankingsMeta } from '../../../lib/rankingsDaily';
 import { NextResponse } from 'next/server';
 import {
   RANKINGS, MODELS, PROMPT_SHARE, loadModelsIndex, priceModels, isStealth,
@@ -126,20 +127,10 @@ export async function GET(req) {
 
   try {
     // 1. Token volumes from rankings-daily.
-    const allRows = [];
-    for (const win of windows) {
-      const res = await fetch(`${RANKINGS}?start_date=${win.start}&end_date=${win.end}`, {
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        next: { revalidate: 3600 },
-      });
-      if (!res.ok) {
-        const text = await res.text();
-        console.warn(`OpenRouter rankings-daily ${res.status} for ${win.start}-${win.end}: ${text.slice(0, 200)}`);
-        continue;
-      }
-      const raw = await res.json();
-      allRows.push(...(Array.isArray(raw) ? raw : raw.data || raw.rows || []));
-    }
+    const loaded = await loadRankingsDaily({
+      key, start: windows[0].start, end: endStr, exactWindows: windows,
+    });
+    const allRows = loaded.rows;
 
     const tokensByModelDate = {};
     const modelTotals = {};
@@ -293,6 +284,7 @@ export async function GET(req) {
     const stealthUnpriced = unpricedByMaker.Stealth || { models: 0, tokens: 0, slugs: [] };
 
     return NextResponse.json({
+      ...rankingsMeta(loaded),
       provider,
       daily: dailyByMaker,
       daily_by_maker: dailyByMaker,

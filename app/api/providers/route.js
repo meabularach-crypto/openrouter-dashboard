@@ -1,3 +1,4 @@
+import { loadRankingsDaily, rankingsMeta } from '../../../lib/rankingsDaily';
 import { NextResponse } from 'next/server';
 
 export async function GET(request) {
@@ -27,17 +28,10 @@ export async function GET(request) {
   }
 
   try {
-    const allRows = [];
-    for (const win of windows) {
-      const url = `https://openrouter.ai/api/v1/datasets/rankings-daily?start_date=${win.start}&end_date=${win.end}`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${key}` },
-        next: { revalidate: 3600 },
-      });
-      if (!res.ok) continue;
-      const json = await res.json();
-      allRows.push(...(json.data || []));
-    }
+    const loaded = await loadRankingsDaily({
+      key, start: windows[0].start, end: endStr, exactWindows: windows,
+    });
+    const allRows = loaded.rows;
 
     const rows = allRows;
 
@@ -88,6 +82,7 @@ export async function GET(request) {
     const startStr = windows[0].start;
 
     return NextResponse.json({
+      ...rankingsMeta(loaded),
       days: isSince2025 ? 'since2025' : daysParam,
       top: topN,
       start_date: startStr,

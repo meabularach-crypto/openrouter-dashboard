@@ -1,3 +1,4 @@
+import { loadRankingsDaily, rankingsMeta } from '../../../lib/rankingsDaily';
 import { NextResponse } from 'next/server';
 import {
   PROMPT_SHARE, loadModelsIndex, priceModels, isStealth,
@@ -55,16 +56,10 @@ export async function GET(req) {
   }
 
   try {
-    const allRows = [];
-    for (const win of windows) {
-      const res = await fetch(`${OPENROUTER_BASE}?start_date=${win.start}&end_date=${win.end}`, {
-        headers: { Authorization: `Bearer ${key}` },
-        next: { revalidate: 3600 },
-      });
-      if (!res.ok) continue;
-      const json = await res.json();
-      allRows.push(...(Array.isArray(json) ? json : json.data || []));
-    }
+    const loaded = await loadRankingsDaily({
+      key, start: windows[0].start, end: endStr, exactWindows: windows,
+    });
+    const allRows = loaded.rows;
 
     // Tokens per model per day (variant suffixes such as ":free" folded into the base model).
     const tokensByModelDate = {};
@@ -185,6 +180,7 @@ export async function GET(req) {
     }));
 
     return NextResponse.json({
+      ...rankingsMeta(loaded),
       weekly,
       labs: OPEN_LABS,
       labs_weekly: labsWeekly,

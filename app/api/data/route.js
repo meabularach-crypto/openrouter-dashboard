@@ -1,3 +1,4 @@
+import { loadRankingsDaily, rankingsMeta } from '../../../lib/rankingsDaily';
 import { NextResponse } from 'next/server';
 
 const OPENROUTER_BASE = 'https://openrouter.ai/api/v1/datasets/rankings-daily';
@@ -42,29 +43,10 @@ export async function GET(req) {
   }
 
   try {
-    const allRows = [];
-    for (const win of windows) {
-      const res = await fetch(
-        `${OPENROUTER_BASE}?start_date=${win.start}&end_date=${win.end}`,
-        {
-          headers: {
-            Authorization: `Bearer ${key}`,
-            'Content-Type': 'application/json',
-          },
-          next: { revalidate: 3600 },
-        }
-      );
-
-      if (!res.ok) {
-        const text = await res.text();
-        console.warn(`OpenRouter ${res.status} for ${win.start}-${win.end}: ${text.slice(0, 200)}`);
-        continue;
-      }
-
-      const raw = await res.json();
-      const rows = Array.isArray(raw) ? raw : raw.data || raw.rows || [];
-      allRows.push(...rows);
-    }
+    const loaded = await loadRankingsDaily({
+      key, start: windows[0].start, end: endStr, exactWindows: windows,
+    });
+    const allRows = loaded.rows;
 
     const prefix = provider === 'openai' ? 'openai/' : 'anthropic/';
     const byDate = {};
@@ -94,6 +76,7 @@ export async function GET(req) {
     }));
 
     return NextResponse.json({
+      ...rankingsMeta(loaded),
       daily,
       meta: {
         provider,

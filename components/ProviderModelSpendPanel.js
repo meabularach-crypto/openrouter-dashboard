@@ -263,6 +263,11 @@ export default function ProviderModelSpendPanel({ data, lookback, onLookbackChan
         </div>
       </div>
 
+      {data.data_notice && (
+        <p data-testid="pms-data-notice" style={{ fontSize: 13, color: '#fde68a', background: '#422006', border: '1px solid #b45309', borderRadius: 6, padding: '6px 10px', margin: '0 0 10px 0' }}>
+          {data.data_notice}
+        </p>
+      )}
       <h3 style={{ margin: '0 0 4px 0' }}>
         Estimated {grain === 'weekly' ? 'weekly' : 'daily'} OpenRouter dollar spend by model: list-price ceiling estimate
       </h3>
