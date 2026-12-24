@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import CustomRangeInputs from './CustomRangeInputs';
+import { CUSTOM_RANGE, filterDailyRange, filterWeeklyRange, addDaysIso, rangeStatus } from '../lib/customRange';
 import {
   ComposedChart, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   ScatterChart, Scatter, ZAxis, BarChart, AreaChart, Area, LabelList, ReferenceDot,
@@ -734,8 +736,9 @@ function lookbackCutoff(latestDate, days) {
   return d.toISOString().slice(0, 10);
 }
 
-function filterRowsByLookback(rows, days) {
+function filterRowsByLookback(rows, days, range = null) {
   if (!rows || !rows.length) return rows || [];
+  if (days === CUSTOM_RANGE) return filterDailyRange(rows, range);
   const cutoff = lookbackCutoff(latestSeriesDate(rows), days);
   if (!cutoff) return rows;
   return rows.filter(r => r.date >= cutoff);
@@ -869,6 +872,11 @@ export default function Dashboard() {
   const [provider, setProvider] = useState('anthropic');
   const [categoryProvider, setCategoryProvider] = useState('total');
   const [days, setDays] = useState(90);
+  // "Custom range" lookback (OpenRouter + Ramp sections that share `days`). While `days` is
+  // 'custom', the tab fetches the full history (same request as "Since Jan 1 2025") and the
+  // charts are filtered client-side to [customRange.start, customRange.end].
+  const [customRange, setCustomRange] = useState({ start: '', end: '' });
+  const daysFetch = days === CUSTOM_RANGE ? 'since2025' : days;
   const [showPrice, setShowPrice] = useState(false);
   const [data, setData] = useState([]);
   const [consolidatedData, setConsolidatedData] = useState([]);
@@ -930,8 +938,12 @@ export default function Dashboard() {
   const [psGroup, setPsGroup] = useState('makers');
   const [pmsData, setPmsData] = useState(null);
   const [pmsLookback, setPmsLookback] = useState('84');
+  // Provider Spend / Provider Model Spend lookbacks: custom range fetches the full history.
+  const [psCustomRange, setPsCustomRange] = useState({ start: '', end: '' });
+  const [pmsCustomRange, setPmsCustomRange] = useState({ start: '', end: '' });
   const [ocpData, setOcpData] = useState(null);
   const [ocpLookback, setOcpLookback] = useState('since2025');
+  const [ocpCustomRange, setOcpCustomRange] = useState({ start: '', end: '' });
   const [pmsSelection, setPmsSelection] = useState({ selected: [], grain: 'daily' });
 
   const [visible, setVisible] = useState({
@@ -1097,7 +1109,7 @@ export default function Dashboard() {
       if (!pmsData) setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`/api/provider-model-spend?days=${pmsLookback}`);
+        const res = await fetch(`/api/provider-model-spend?days=${pmsLookback === CUSTOM_RANGE ? 'since2025' : pmsLookback}`);
         const json = await res.json();
         if (!cancelled) setPmsData(json);
       } catch (e) {
@@ -1117,7 +1129,7 @@ export default function Dashboard() {
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(`/api/provider-spend?provider=${psProvider}&days=${psLookback}`);
+        const res = await fetch(`/api/provider-spend?provider=${psProvider}&days=${psLookback === CUSTOM_RANGE ? 'since2025' : psLookback}`);
         const json = await res.json();
         if (json.error) throw new Error(json.error);
         if (!cancelled) setPsData(json);
@@ -1178,7 +1190,7 @@ export default function Dashboard() {
       setError(null);
       try {
         if (tab === 'models') {
-          const res = await fetch(`/api/models?provider=${provider}&days=${days}`);
+          const res = await fetch(`/api/models?provider=${provider}&days=${daysFetch}`);
           const json = await res.json();
           if (cancelled) return;
           if (json.error) throw new Error(json.error);
@@ -1193,7 +1205,7 @@ export default function Dashboard() {
             return next;
           });
         } else if (tab === 'categories') {
-          const res = await fetch(`/api/categories?days=${days}&provider=${categoryProvider}`);
+          const res = await fetch(`/api/categories?days=${daysFetch}&provider=${categoryProvider}`);
           const json = await res.json();
           if (cancelled) return;
           if (json.error) throw new Error(json.error);
@@ -1205,7 +1217,7 @@ export default function Dashboard() {
             return next;
           });
         } else if (tab === 'macros') {
-          const res = await fetch(`/api/macro-categories?days=${days}&provider=${categoryProvider}`);
+          const res = await fetch(`/api/macro-categories?days=${daysFetch}&provider=${categoryProvider}`);
           const json = await res.json();
           if (cancelled) return;
           if (json.error) throw new Error(json.error);
@@ -1217,7 +1229,7 @@ export default function Dashboard() {
             return next;
           });
         } else if (tab === 'open-weight') {
-          const res = await fetch(`/api/open-weight?days=${days}`);
+          const res = await fetch(`/api/open-weight?days=${daysFetch}`);
           const json = await res.json();
           if (cancelled) return;
           if (json.error) throw new Error(json.error);
@@ -1227,7 +1239,7 @@ export default function Dashboard() {
           setOwSummary(json.window_summary || []);
           setOwExcl(json.exclusions || null);
         } else if (tab === 'providers') {
-          const res = await fetch(`/api/providers?days=${days}&top=10`);
+          const res = await fetch(`/api/providers?days=${daysFetch}&top=10`);
           const json = await res.json();
           if (cancelled) return;
           if (json.error) throw new Error(json.error);
@@ -1241,7 +1253,7 @@ export default function Dashboard() {
         } else if (tab === 'models-by-provider') {
           // Load top 20 providers for the dropdown if not already loaded
           if (availableProviders.length === 0) {
-            const provRes = await fetch(`/api/providers?days=${days}&top=20`);
+            const provRes = await fetch(`/api/providers?days=${daysFetch}&top=20`);
             const provJson = await provRes.json();
             if (!provJson.error && provJson.providers) {
               const list = provJson.providers.filter(p => p !== 'other');
@@ -1251,7 +1263,7 @@ export default function Dashboard() {
               }
             }
           }
-          const res = await fetch(`/api/models-by-provider?provider=${modelByProvider}&days=${days}&top=8`);
+          const res = await fetch(`/api/models-by-provider?provider=${modelByProvider}&days=${daysFetch}&top=8`);
           const json = await res.json();
           if (cancelled) return;
           if (json.error) throw new Error(json.error);
@@ -1281,7 +1293,7 @@ export default function Dashboard() {
           setCorrRevenue(rev.series || []);
         } else if (tab === 'consolidated') {
           // All three providers priced with OpenRouter list prices (same method as Provider Spend).
-          const cs = await fetch(`/api/consolidated-spend?days=${days}`).then(r => r.json());
+          const cs = await fetch(`/api/consolidated-spend?days=${daysFetch}`).then(r => r.json());
           if (cancelled) return;
           if (cs.error) throw new Error('Failed to load datasets: ' + cs.error);
 
@@ -1319,8 +1331,8 @@ export default function Dashboard() {
           setConsolidatedData(merged);
         } else {
           const [volRes, priceRes] = await Promise.all([
-            fetch(`/api/data?provider=${provider}&days=${days}`),
-            fetch(`/api/prices?provider=${provider}&days=${days}`),
+            fetch(`/api/data?provider=${provider}&days=${daysFetch}`),
+            fetch(`/api/prices?provider=${provider}&days=${daysFetch}`),
           ]);
           const volJson = await volRes.json();
           const priceJson = await priceRes.json();
@@ -1402,13 +1414,20 @@ export default function Dashboard() {
       downloadCSV(`databricks_${tab.replace('dbx-', '')}${tab === 'dbx-oss' ? `_${dbxOssMetric}` : ''}${(tab === 'dbx-token' || tab === 'dbx-wallet') ? `_${dbxProvider}` : ''}.csv`, dbxCsvRows(view));
     }
     else if (tab === 'provider-spend') {
-      downloadCSV(`provider_spend_${psProvider}_${psLookback}_${psGroup}.csv`, psCsvRows(psData, psGroup));
+      downloadCSV(`provider_spend_${psProvider}_${psLookback}_${psGroup}.csv`, psLookback === CUSTOM_RANGE ? filterDailyRange(psCsvRows(psData, psGroup), psCustomRange) : psCsvRows(psData, psGroup));
     }
     else if (tab === 'provider-model-spend') {
-      downloadCSV(`provider_model_spend_${pmsLookback}_${pmsSelection.grain}.csv`, pmsCsvRows(pmsData, pmsSelection.selected, pmsSelection.grain));
+      {
+        const pmsRows = pmsCsvRows(pmsData, pmsSelection.selected, pmsSelection.grain);
+        const pmsOut = pmsLookback !== CUSTOM_RANGE ? pmsRows
+          : (pmsSelection.grain === 'weekly' ? filterWeeklyRange(pmsRows, pmsCustomRange, 'date') : filterDailyRange(pmsRows, pmsCustomRange));
+        downloadCSV(`provider_model_spend_${pmsLookback}_${pmsSelection.grain}.csv`, pmsOut);
+      }
     }
     else if (tab === 'open-closed-pricing') {
-      downloadCSV(`open_vs_closed_pricing_${ocpLookback}.csv`, ocpCsvRows(ocpData, ocpLookback));
+      downloadCSV(`open_vs_closed_pricing_${ocpLookback}.csv`, ocpLookback === CUSTOM_RANGE
+        ? ocpCsvRows(ocpData, 'since2025').filter(r => rangeStatus(ocpCustomRange) === 'incomplete' || (rangeStatus(ocpCustomRange) === 'ok' && r.week_start >= ocpCustomRange.start && r.week_start <= ocpCustomRange.end))
+        : ocpCsvRows(ocpData, ocpLookback));
     }
     else if (tab === 'corr') {
       if (orCorrMode === 'revenue') {
@@ -1417,17 +1436,20 @@ export default function Dashboard() {
         downloadCSV('correlation_arr.csv', corrArrByProvider[provider] || []);
       }
     }
-    else if (tab === 'consolidated') downloadCSV(`consolidated_spend_${days}d.csv`, consolidatedData);
-    else if (tab === 'models') downloadCSV(`model_mix_${provider}_${days}d.csv`, modelDaily);
-    else if (tab === 'categories') downloadCSV(`categories_${days}d.csv`, categoryWeekly);
-    else if (tab === 'macros') downloadCSV(`macro_categories_${days}d.csv`, macroWeekly);
-    else if (tab === 'open-weight') downloadCSV(`open_weight_${owMetric === 'spend' ? 'est_spend' : 'token'}_share_${days}.csv`, owWeekly.map(r => ({ week: r.week, days_in_week: r.days, open_weight_pct: owMetric === 'spend' ? r.spend_open : r.token_open, closed_pct: owMetric === 'spend' ? r.spend_closed : r.token_closed, ...Object.fromEntries(owLabs.map(l => [`open_mix_${l}_pct`, (owLabsWeekly.find(x => x.week === r.week) || {})[`${owMetric === 'spend' ? 'spend' : 'token'}_${l}`]])) })));
-    else if (tab === 'providers') downloadCSV(`providers_${days}d.csv`, providerDaily);
-    else if (tab === 'models-by-provider') downloadCSV(`model_mix_${modelByProvider}_${days}d.csv`, modelByProviderDaily);
+    else if (tab === 'consolidated') downloadCSV(`consolidated_spend_${days}d.csv`, crDaily(consolidatedData));
+    else if (tab === 'models') downloadCSV(`model_mix_${provider}_${days}d.csv`, crDaily(modelDaily));
+    else if (tab === 'categories') downloadCSV(`categories_${days}d.csv`, crWeekly(categoryWeekly));
+    else if (tab === 'macros') downloadCSV(`macro_categories_${days}d.csv`, crWeekly(macroWeekly));
+    else if (tab === 'open-weight') downloadCSV(`open_weight_${owMetric === 'spend' ? 'est_spend' : 'token'}_share_${days}.csv`, crWeekly(owWeekly, 'week').map(r => ({ week: r.week, days_in_week: r.days, open_weight_pct: owMetric === 'spend' ? r.spend_open : r.token_open, closed_pct: owMetric === 'spend' ? r.spend_closed : r.token_closed, ...Object.fromEntries(owLabs.map(l => [`open_mix_${l}_pct`, (owLabsWeekly.find(x => x.week === r.week) || {})[`${owMetric === 'spend' ? 'spend' : 'token'}_${l}`]])) })));
+    else if (tab === 'providers') downloadCSV(`providers_${days}d.csv`, crDaily(providerDaily));
+    else if (tab === 'models-by-provider') downloadCSV(`model_mix_${modelByProvider}_${days}d.csv`, crDaily(modelByProviderDaily));
     else if (tab === 'ramp-cross') {
       const al = alignCrossSource(crossOrDaily[provider], rampData, provider);
       const cutoff = lookbackCutoff(latestSeriesDate(al.points), days);
-      downloadCSV(`cross_source_${provider}_weekly.csv`, al.points.filter(p => !cutoff || p.date >= cutoff).map(p => ({
+      const crossRows = days === CUSTOM_RANGE
+        ? filterWeeklyRange(al.points, customRange, 'date', p => p.weekStart || addDaysIso(p.date, -6))
+        : al.points.filter(p => !cutoff || p.date >= cutoff);
+      downloadCSV(`cross_source_${provider}_weekly.csv`, crossRows.map(p => ({
         week_ending: p.date, week_start: p.weekStart, openrouter_estimated_spend_usd: p.orSpend, ramp_token_spend_index: p.rampIndex,
       })));
     }
@@ -1444,9 +1466,9 @@ export default function Dashboard() {
       const raw = isTokenTab
         ? (rampData || []).filter(r => rampTokenMode === 'index' ? isRampIndexRow(r) : isRampShareRow(r))
         : (rampData || []);
-      downloadCSV(`ramp_${dataset}.csv`, filterRowsByLookback(raw, days));
+      downloadCSV(`ramp_${dataset}.csv`, filterRowsByLookback(raw, days, customRange));
     }
-    else downloadCSV(`${tab}_${provider}_${days}d.csv`, data);
+    else downloadCSV(`${tab}_${provider}_${days}d.csv`, crDaily(data));
   };
 
   const legendClick = (e) => {
@@ -1496,6 +1518,12 @@ export default function Dashboard() {
     { value: '28-day OpenAI', dataKey: 'trailing28_openai', color: '#2980b9', type: 'line' },
     { value: '28-day Google', dataKey: 'trailing28_google', color: '#7c3aed', type: 'line' },
   ];
+
+  // Custom range: filter already-computed series for display. Trailing/rolling values are
+  // computed on the full fetched series before this filter, so they do not change.
+  const crDaily = (rows, key = 'date') => (days === CUSTOM_RANGE ? filterDailyRange(rows, customRange, key) : rows);
+  const crWeekly = (rows, key = 'date', weekStartOf = null) => (days === CUSTOM_RANGE ? filterWeeklyRange(rows, customRange, key, weekStartOf) : rows);
+  const crActive = days === CUSTOM_RANGE;
 
   const legendFormatter = (value, entry) => {
     const key = legendItemKey(entry);
@@ -1591,8 +1619,12 @@ export default function Dashboard() {
           <label>Lookback:&nbsp;
             <select value={psLookback} onChange={e => setPsLookback(e.target.value)}>
               {PS_LOOKBACKS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              <option value={CUSTOM_RANGE}>Custom range</option>
             </select>
           </label>
+          {psLookback === CUSTOM_RANGE && (
+            <CustomRangeInputs range={psCustomRange} onChange={setPsCustomRange} min="2025-01-01" idPrefix="custom-range-ps" />
+          )}
           <label>Group by:&nbsp;
             <select value={psGroup} onChange={e => setPsGroup(e.target.value)}>
               <option value="makers">Model maker</option>
@@ -1617,8 +1649,12 @@ export default function Dashboard() {
               <option value={180}>180 days</option>
               <option value={365}>365 days</option>
               <option value="since2025">Since Jan 1 2025</option>
+              <option value={CUSTOM_RANGE}>Custom range</option>
             </select>
           </label>
+          )}
+          {days === CUSTOM_RANGE && tab !== 'corr' && (
+            <CustomRangeInputs range={customRange} onChange={setCustomRange} min="2025-01-01" idPrefix="custom-range-or" />
           )}
           {tab === 'corr' && (
             <div style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden' }}>
@@ -1688,8 +1724,12 @@ export default function Dashboard() {
               <option value={180}>180 days</option>
               <option value={365}>365 days</option>
               <option value="since2025">Since Jan 1 2025</option>
+              <option value={CUSTOM_RANGE}>Custom range</option>
             </select>
           </label>
+          {days === CUSTOM_RANGE && (
+            <CustomRangeInputs range={customRange} onChange={setCustomRange} min="2025-01-01" idPrefix="custom-range-or2" />
+          )}
           <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <input type="checkbox" checked={showPercent} onChange={e => setShowPercent(e.target.checked)} />
             Show as % share
@@ -1739,8 +1779,12 @@ export default function Dashboard() {
               <option value={365}>365 days</option>
               <option value="since2025">Since Jan 1 2025</option>
               <option value="all">All</option>
+              <option value={CUSTOM_RANGE}>Custom range</option>
             </select>
           </label>
+          )}
+          {days === CUSTOM_RANGE && tab !== 'ramp-corr' && (
+            <CustomRangeInputs range={customRange} onChange={setCustomRange} idPrefix="custom-range-ramp" />
           )}
           {tab === 'ramp-corr' && (
             <div style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden' }}>
@@ -1790,15 +1834,25 @@ export default function Dashboard() {
       ) : isDbxTab(tab) ? (
         <DatabricksPanel data={dbxData} tab={tab} provider={dbxProvider} lookback={dbxLookback} ossMetric={dbxOssMetric} />
       ) : tab === 'provider-spend' ? (
-        <ProviderSpendPanel data={psData} group={psGroup} />
+        <ProviderSpendPanel data={psLookback === CUSTOM_RANGE && psData && !psData.error ? {
+          ...psData,
+          daily_by_maker: psData.daily_by_maker ? filterDailyRange(psData.daily_by_maker, psCustomRange) : psData.daily_by_maker,
+          daily_by_model: psData.daily_by_model ? filterDailyRange(psData.daily_by_model, psCustomRange) : psData.daily_by_model,
+          daily: psData.daily ? filterDailyRange(psData.daily, psCustomRange) : psData.daily,
+        } : psData} group={psGroup} />
       ) : tab === 'provider-model-spend' ? (
-        <ProviderModelSpendPanel data={pmsData} lookback={pmsLookback} onLookbackChange={setPmsLookback} onSelectionChange={setPmsSelection} />
+        <ProviderModelSpendPanel data={pmsData} lookback={pmsLookback} onLookbackChange={setPmsLookback} onSelectionChange={setPmsSelection}
+          customRangeControl={pmsLookback === CUSTOM_RANGE ? (
+            <CustomRangeInputs range={pmsCustomRange} onChange={setPmsCustomRange} min="2025-01-01" idPrefix="custom-range-pms" />
+          ) : null}
+          customRange={pmsLookback === CUSTOM_RANGE ? pmsCustomRange : null} />
       ) : tab === 'open-closed-pricing' ? (
-        <OpenClosedPricingPanel data={ocpData} lookback={ocpLookback} onLookbackChange={setOcpLookback} />
+        <OpenClosedPricingPanel data={ocpData} lookback={ocpLookback} onLookbackChange={setOcpLookback}
+          customRange={ocpCustomRange} onCustomRangeChange={setOcpCustomRange} />
       ) : tab === 'categories' ? (
         categoryWeekly.length === 0 ? <div style={{ padding: 20 }}>No category data</div> :
         <ResponsiveContainer width="100%" height={520}>
-          <BarChart data={showPercent ? toPercent(categoryWeekly, categoryKeys) : categoryWeekly} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+          <BarChart data={showPercent ? toPercent(crWeekly(categoryWeekly), categoryKeys) : crWeekly(categoryWeekly)} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
             <YAxis tickFormatter={v => showPercent ? (Number(v) || 0).toFixed(0) + '%' : (v / 1e12).toFixed(1) + 'T'} domain={showPercent ? [0, 100] : ['auto', 'auto']} />
@@ -1830,7 +1884,7 @@ export default function Dashboard() {
         macroWeekly.length === 0 ? <div style={{ padding: 20 }}>No macro category data</div> :
         (() => {
           const visibleKeys = macroKeys.filter(k => visible[vk(k)] !== false);
-          const chartData = showPercent ? toPercent(macroWeekly, visibleKeys) : macroWeekly;
+          const chartData = showPercent ? toPercent(crWeekly(macroWeekly), visibleKeys) : crWeekly(macroWeekly);
           return (
             <ResponsiveContainer width="100%" height={520}>
               <BarChart data={chartData} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
@@ -1867,16 +1921,18 @@ export default function Dashboard() {
         owWeekly.length === 0 ? <div style={{ padding: 20 }}>No open-weight data</div> : (() => {
           const spendMode = owMetric === 'spend';
           const mk = spendMode ? 'spend' : 'token';
-          const areaRows = owWeekly.map(r => ({
+          const owWeeklyView = crWeekly(owWeekly, 'week');
+          const owLabsWeeklyView = crWeekly(owLabsWeekly, 'week');
+          const areaRows = owWeeklyView.map(r => ({
             week: r.week,
             open: Number(r[`${mk}_open`]) || 0,
             closed: Number(r[`${mk}_closed`]) || 0,
           }));
           const last = areaRows[areaRows.length - 1];
-          const lastDays = owWeekly[owWeekly.length - 1]?.days || 7;
+          const lastDays = owWeeklyView[owWeeklyView.length - 1]?.days || 7;
           const openHidden = isSeriesHidden('ow-area', 'open');
           const closedHidden = isSeriesHidden('ow-area', 'closed');
-          const lastLabs = owLabsWeekly[owLabsWeekly.length - 1];
+          const lastLabs = owLabsWeeklyView[owLabsWeeklyView.length - 1];
           const labRow = lastLabs ? Object.fromEntries([['week', lastLabs.week], ...owLabs.map(l => [l, Number(lastLabs[`${mk}_${l}`]) || 0])]) : null;
           const ex = owExcl || {};
           const fmtShare = v => `${(Number(v) || 0).toFixed(1)}%`;
@@ -1946,9 +2002,26 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {owSummary.length > 0 && (
+              {owSummary.length > 0 && (() => {
+                // Custom range: recompute token and estimated-spend shares from the absolute weekly
+                // totals of the weeks inside the range. Unpriced-model counts are computed by the
+                // server for the whole fetched window and are not available per week.
+                const owCustom = crActive && rangeStatus(customRange) !== 'incomplete';
+                let sumRows = owSummary;
+                if (owCustom) {
+                  const wk = crWeekly(owWeekly, 'week');
+                  const to = wk.reduce((a, r) => a + (Number(r.token_open_abs) || 0), 0);
+                  const tc = wk.reduce((a, r) => a + (Number(r.token_closed_abs) || 0), 0);
+                  const so = wk.reduce((a, r) => a + (Number(r.spend_open_abs) || 0), 0);
+                  const sc = wk.reduce((a, r) => a + (Number(r.spend_closed_abs) || 0), 0);
+                  sumRows = [
+                    { group: 'Open-weight', token_share: to + tc > 0 ? 100 * to / (to + tc) : 0, spend_share: so + sc > 0 ? 100 * so / (so + sc) : 0, est_spend_usd: so },
+                    { group: 'Closed', token_share: to + tc > 0 ? 100 * tc / (to + tc) : 0, spend_share: so + sc > 0 ? 100 * sc / (so + sc) : 0, est_spend_usd: sc },
+                  ];
+                }
+                return (
                 <div style={{ marginTop: 12 }}>
-                  <h4 style={{ margin: '0 0 6px 0' }}>Whole lookback window (stealth excluded, renormalized to 100%)</h4>
+                  <h4 style={{ margin: '0 0 6px 0' }}>{owCustom ? 'Custom range, weeks shown (stealth excluded, renormalized to 100%)' : 'Whole lookback window (stealth excluded, renormalized to 100%)'}</h4>
                   <table style={{ borderCollapse: 'collapse', fontSize: 13 }}>
                     <thead>
                       <tr>
@@ -1957,19 +2030,21 @@ export default function Dashboard() {
                       </tr>
                     </thead>
                     <tbody>
-                      {owSummary.map(r => (
+                      {sumRows.map(r => (
                         <tr key={r.group}>
                           <td style={owCell}>{r.group}</td>
                           <td style={owNum}>{Number(r.token_share).toFixed(1)}%</td>
                           <td style={owNum}>{Number(r.spend_share).toFixed(1)}%</td>
                           <td style={owNum}>{formatUsd(r.est_spend_usd)}</td>
-                          <td style={owNum}>{r.unpriced_models ? `${r.unpriced_models} model${r.unpriced_models === 1 ? '' : 's'}, ${Number(r.unpriced_share_of_group_tokens).toFixed(1)}%` : 'none'}</td>
+                          <td style={owNum}>{owCustom ? '—' : r.unpriced_models ? `${r.unpriced_models} model${r.unpriced_models === 1 ? '' : 's'}, ${Number(r.unpriced_share_of_group_tokens).toFixed(1)}%` : 'none'}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
+                  {owCustom && <div style={{ fontSize: 12, color: '#94a3b8' }}>Unpriced-model counts are only computed for the whole fetched history, so they are not shown for a custom range.</div>}
                 </div>
-              )}
+                );
+              })()}
 
               <p style={{ fontSize: 13, color: '#666', marginTop: 8 }}>
                 <b>Classification.</b> Each model is classified with OpenRouter&apos;s Models API: a non-empty <code>hugging_face_id</code> means open-weight, an empty one means closed (so gpt-oss and Gemma count as open-weight; Grok, Claude and the Gemini models are closed). Models the Models API no longer lists are classified by their maker&apos;s majority{ex.maker_majority_share_of_included_tokens != null ? ` (${Number(ex.maker_majority_share_of_included_tokens).toFixed(1)}% of tokens in this window)` : ''}.
@@ -1994,7 +2069,7 @@ export default function Dashboard() {
 
           if (tab === 'ramp-adoption') {
             const { rows: allRows, keys } = pivotRampRows(rampData, 'series', 'rate');
-            const rows = filterRowsByLookback(allRows, days);
+            const rows = filterRowsByLookback(allRows, days, customRange);
             const ordered = ['all', ...keys.filter(k => k !== 'all')];
             return (
               <div>
@@ -2037,7 +2112,7 @@ export default function Dashboard() {
           }
 
           if (tab === 'ramp-spend-per-employee') {
-            const rows = filterRowsByLookback([...rampData].filter(r => r && typeof r.date === 'string').sort((a, b) => a.date.localeCompare(b.date)), days);
+            const rows = filterRowsByLookback([...rampData].filter(r => r && typeof r.date === 'string').sort((a, b) => a.date.localeCompare(b.date)), days, customRange);
             const series = SPEND_SERIES.filter(s => (s.key !== 'p99' && s.key !== 'top1') || rampShowExtremes);
             return (
               <div>
@@ -2102,9 +2177,13 @@ export default function Dashboard() {
             }
             const latestMatched = latestSeriesDate(al.points);
             const cutoff = lookbackCutoff(latestMatched, days);
-            const pts = al.points.filter(p => !cutoff || p.date >= cutoff);
+            const pts = days === CUSTOM_RANGE
+              ? filterWeeklyRange(al.points, customRange, 'date', p => p.weekStart || addDaysIso(p.date, -6))
+              : al.points.filter(p => !cutoff || p.date >= cutoff);
             if (!pts.length) return <div style={{ padding: 20, color: '#cbd5e1' }}>No matched weeks in this lookback window.</div>;
-            const skippedInWindow = al.skipped.filter(s => !cutoff || s.date >= cutoff);
+            const skippedInWindow = days === CUSTOM_RANGE
+              ? filterWeeklyRange(al.skipped, customRange, 'date', sk => addDaysIso(sk.date, -6))
+              : al.skipped.filter(sk => !cutoff || sk.date >= cutoff);
             const rVal = formatCorrR(pearsonR(pts, 'orSpend', 'rampIndex'));
             const trend = scatterTrend(pts, 'orSpend', 'rampIndex', 'rampIndex');
             const axisTick = { fill: '#cbd5e1', fontSize: 12 };
@@ -2267,7 +2346,7 @@ export default function Dashboard() {
           }
 
           if (tab === 'ramp-ai-share') {
-            const rows = filterRowsByLookback([...rampData].filter(r => r && typeof r.date === 'string').sort((a, b) => a.date.localeCompare(b.date)), days);
+            const rows = filterRowsByLookback([...rampData].filter(r => r && typeof r.date === 'string').sort((a, b) => a.date.localeCompare(b.date)), days, customRange);
             return (
               <div>
                 <ResponsiveContainer width="100%" height={520}>
@@ -2287,7 +2366,7 @@ export default function Dashboard() {
 
           if (tab === 'ramp-token-prices') {
             const { rows: allRows, keys } = pivotRampRows(rampData, 'maker', 'price');
-            const rows = filterRowsByLookback(allRows, days);
+            const rows = filterRowsByLookback(allRows, days, customRange);
             return (
               <div>
                 <ResponsiveContainer width="100%" height={520}>
@@ -2316,7 +2395,7 @@ export default function Dashboard() {
           const grouped = isIndex
             ? groupTinyMakersByPeakShare(pivoted.rows, pivoted.keys, 1)
             : groupTinyMakers(pivoted.rows, pivoted.keys, 1);
-          const rows = filterRowsByLookback(grouped.rows, days);
+          const rows = filterRowsByLookback(grouped.rows, days, customRange);
           const keys = grouped.keys;
           const formatIndex = (value) => {
             if (value == null || Number.isNaN(Number(value))) return '—';
@@ -2409,7 +2488,7 @@ export default function Dashboard() {
       ) : tab === 'providers' ? (
         providerDaily.length === 0 ? <div style={{ padding: 20 }}>No provider data</div> :
         <ResponsiveContainer width="100%" height={520}>
-          <BarChart data={showPercent ? toPercent(providerDaily, providerKeys) : providerDaily} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+          <BarChart data={showPercent ? toPercent(crDaily(providerDaily), providerKeys) : crDaily(providerDaily)} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
             <YAxis tickFormatter={v => showPercent ? (Number(v) || 0).toFixed(0) + '%' : (v / 1e12).toFixed(1) + 'T'} domain={showPercent ? [0, 100] : ['auto', 'auto']} />
@@ -2449,7 +2528,7 @@ export default function Dashboard() {
           </div>
         ) :
         <ResponsiveContainer width="100%" height={520}>
-          <BarChart data={showPercent ? toPercent(modelDaily, modelKeys) : modelDaily} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+          <BarChart data={showPercent ? toPercent(crDaily(modelDaily), modelKeys) : crDaily(modelDaily)} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
             <YAxis tickFormatter={v => showPercent ? (Number(v) || 0).toFixed(0) + '%' : (v / 1e12).toFixed(1) + 'T'} domain={showPercent ? [0, 100] : ['auto', 'auto']} />
@@ -2480,7 +2559,7 @@ export default function Dashboard() {
       ) : tab === 'models-by-provider' ? (
         modelByProviderDaily.length === 0 ? <div style={{ padding: 20 }}>No model data for this provider</div> :
         <ResponsiveContainer width="100%" height={520}>
-          <BarChart data={showPercent ? toPercent(modelByProviderDaily, modelByProviderKeys) : modelByProviderDaily} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
+          <BarChart data={showPercent ? toPercent(crDaily(modelByProviderDaily), modelByProviderKeys) : crDaily(modelByProviderDaily)} margin={{ top: 10, right: 30, left: 10, bottom: 60 }}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="date" minTickGap={30} angle={-35} textAnchor="end" height={60} />
             <YAxis tickFormatter={v => showPercent ? (Number(v) || 0).toFixed(0) + '%' : (v / 1e12).toFixed(1) + 'T'} domain={showPercent ? [0, 100] : ['auto', 'auto']} />
@@ -2690,7 +2769,8 @@ export default function Dashboard() {
             ...d,
             trailing28_total: sel.reduce((sum, k) => sum + (d[`trailing28_${k}`] || 0), 0) || (d.trailing28_total == null ? null : 0),
           })).map(d => (d.trailing28_anthropic == null && d.trailing28_openai == null ? { ...d, trailing28_total: null } : d));
-          const chartData = showPercent ? toPercent(rows, sel) : rows;
+          const rowsInRange = crDaily(rows);
+          const chartData = showPercent ? toPercent(rowsInRange, sel) : rowsInRange;
           const legendPayload = consolidatedLegendPayload.filter(l => {
             if (sel.includes(l.dataKey)) return true;
             if (l.dataKey === 'trailing28_total') return true;
@@ -2722,7 +2802,7 @@ export default function Dashboard() {
         })()
       ) : (
         <ResponsiveContainer width="100%" height={440}>
-          <ComposedChart data={data} margin={{ top: 10, right: 60, left: 10, bottom: 10 }}>
+          <ComposedChart data={crDaily(data)} margin={{ top: 10, right: 60, left: 10, bottom: 10 }}>
             <CartesianGrid strokeDasharray="3 3" />
             <XAxis dataKey="date" minTickGap={40} />
             {tab === 'volume' ? (

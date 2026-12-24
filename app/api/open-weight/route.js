@@ -138,6 +138,11 @@ export async function GET(req) {
         token_closed: pct(w.closed.tokens, tt),
         spend_open: pct(w.open.usd, ut),
         spend_closed: pct(w.closed.usd, ut),
+        // Absolute weekly totals so the client can recompute the window summary for a custom range.
+        token_open_abs: w.open.tokens,
+        token_closed_abs: w.closed.tokens,
+        spend_open_abs: w.open.usd,
+        spend_closed_abs: w.closed.usd,
       };
     });
     const labsWeekly = weekKeys.map(wk => {

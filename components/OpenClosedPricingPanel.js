@@ -1,5 +1,7 @@
 'use client';
 
+import { filterWeeklyRange } from '../lib/customRange';
+import CustomRangeInputs from './CustomRangeInputs';
 import { useMemo, useState } from 'react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceLine,
@@ -199,7 +201,7 @@ function SpreadTooltip({ active, payload, label, hidden, series }) {
   );
 }
 
-export default function OpenClosedPricingPanel({ data, lookback, onLookbackChange }) {
+export default function OpenClosedPricingPanel({ data, lookback, onLookbackChange, customRange = null, onCustomRangeChange = () => {} }) {
   const [hidden, setHidden] = useState({});
   const [logScale, setLogScale] = useState(false);
   const [view, setView] = useState('absolute'); // 'absolute' | 'indexed'
@@ -209,7 +211,15 @@ export default function OpenClosedPricingPanel({ data, lookback, onLookbackChang
 
   const merged = useMemo(() => ocpMergeWeeks(data), [data]);
   const calc = data?.calculated || null;
-  const rows = useMemo(() => ocpFilterWeeks(merged, lookback, calc?.last_date), [merged, lookback, calc]);
+  const rows = useMemo(() => {
+    if (lookback === 'custom') {
+      // Custom range: keep weeks whose Monday start is on or after the start date and on or
+      // before the end date. Weekly values are computed on the full series before this filter.
+      const all = ocpFilterWeeks(merged, 'since2025', calc?.last_date);
+      return filterWeeklyRange(all, customRange, 'week');
+    }
+    return ocpFilterWeeks(merged, lookback, calc?.last_date);
+  }, [merged, lookback, calc, customRange]);
   const stats = useMemo(() => {
     const out = {};
     for (const st of ['calc', 'adj', 'cal']) for (const k of ['open', 'closed', 'overall']) out[`${st}_${k}`] = overlapStats(merged, k, `${st}_${k}`);
@@ -270,8 +280,14 @@ export default function OpenClosedPricingPanel({ data, lookback, onLookbackChang
         <label>Lookback:&nbsp;
           <select value={lookback} onChange={e => onLookbackChange(e.target.value)} data-testid="ocp-lookback">
             {OCP_LOOKBACKS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            <option value="custom">Custom range</option>
           </select>
         </label>
+        {lookback === 'custom' && (
+          <CustomRangeInputs range={customRange || { start: '', end: '' }} onChange={onCustomRangeChange}
+            min={merged.length ? merged[0].week : undefined} max={merged.length ? addDays(merged[merged.length - 1].week, 6) : undefined}
+            idPrefix="custom-range-ocp" />
+        )}
         <div data-testid="ocp-view" style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden' }}>
           <button type="button" onClick={() => setView('absolute')} style={seg(view === 'absolute')}>Absolute ($ per 1M tokens)</button>
           <button type="button" onClick={() => setView('indexed')} style={seg(view === 'indexed')}>Indexed</button>

@@ -1,5 +1,6 @@
 'use client';
 
+import { filterDailyRange, filterWeeklyRange } from '../lib/customRange';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -150,7 +151,7 @@ function buildRows(data, selected, grain) {
   });
 }
 
-export default function ProviderModelSpendPanel({ data, lookback, onLookbackChange, onSelectionChange }) {
+export default function ProviderModelSpendPanel({ data, lookback, onLookbackChange, onSelectionChange, customRangeControl = null, customRange = null }) {
   const [makers, setMakers] = useState(null);      // null until defaults applied
   const [models, setModels] = useState(null);
   const [grain, setGrain] = useState('daily');
@@ -218,7 +219,13 @@ export default function ProviderModelSpendPanel({ data, lookback, onLookbackChan
     return map;
   }, [selected.join('|'), modelsBySlug]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const rows = useMemo(() => (data ? buildRows(data, selected, grain) : []), [data, selected.join('|'), grain]); // eslint-disable-line react-hooks/exhaustive-deps
+  const allRows = useMemo(() => (data ? buildRows(data, selected, grain) : []), [data, selected.join('|'), grain]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Custom range: weekly sums are built from the full fetched history first, then weeks are
+  // kept when their Monday start is within the range. Daily grain uses exact dates.
+  const rows = useMemo(() => {
+    if (!customRange) return allRows;
+    return grain === 'weekly' ? filterWeeklyRange(allRows, customRange, 'date') : filterDailyRange(allRows, customRange, 'date');
+  }, [allRows, customRange, grain]);
 
   if (!data) return <div style={{ padding: 20 }}>Loading…</div>;
   if (data.error) return <div style={{ padding: 20 }}>Error: {data.error}</div>;
@@ -246,8 +253,10 @@ export default function ProviderModelSpendPanel({ data, lookback, onLookbackChan
         <label>Lookback:&nbsp;
           <select value={lookback} onChange={e => onLookbackChange(e.target.value)}>
             {PMS_LOOKBACKS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            <option value="custom">Custom range</option>
           </select>
         </label>
+        {customRangeControl}
         <div style={{ display: 'inline-flex', border: '1px solid #ccc', borderRadius: 6, overflow: 'hidden' }}>
           <button type="button" onClick={() => setGrain('daily')} style={seg(grain === 'daily')}>Daily</button>
           <button type="button" onClick={() => setGrain('weekly')} style={seg(grain === 'weekly')}>Weekly sum</button>
